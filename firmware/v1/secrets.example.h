@@ -1,0 +1,11 @@
+// Local-only credentials for OrganTransit ESP32. Copy to secrets.h and fill in.
+#ifndef ORGANTRANSIT_SECRETS_H
+#define ORGANTRANSIT_SECRETS_H
+
+#define WIFI_SSID "YOUR_WIFI_SSID"
+#define WIFI_PASSWORD "YOUR_WIFI_PASSWORD"
+#define BLYNK_TEMPLATE_ID "TMPL_XXXXXXXX"
+#define BLYNK_TEMPLATE_NAME "YOUR_BLYNK_TEMPLATE_NAME"
+#define BLYNK_AUTH_TOKEN "YOUR_BLYNK_AUTH_TOKEN"
+
+#endif
