@@ -42,11 +42,26 @@ create table transports (
   status          text not null default 'pending' check (status in ('pending', 'active', 'completed', 'aborted')),
   temp_mode       text not null default 'cold' check (temp_mode in ('cold', 'perfusion', 'demo')),
   system_active   boolean not null default false,
+  source_type     text not null default 'blynk' check (source_type in ('blynk', 'simulated')),
+  device_online   boolean,
+  last_error      text,
   start_location  jsonb,
   end_location    jsonb,
-  created_at      timestamptz not null default now()
+  created_at      timestamptz not null default now(),
+  started_at      timestamptz,
+  ended_at        timestamptz,
+  transport_code  text unique,
+  ended_reason    text
 );
 alter table transports enable row level security;
+
+-- A single worker lease prevents multiple pollers from processing the same queue.
+create table worker_leases (
+  name        text primary key,
+  holder      text not null,
+  expires_at  timestamptz not null
+);
+alter table worker_leases enable row level security;
 
 -- Links a patient-family account to a specific transport. Replaces
 -- the current "there is exactly one global device, every patient
@@ -127,6 +142,110 @@ alter table ai_messages enable row level security;
 -- ============================================================
 -- PART B — FUNCTIONS + TRIGGER
 -- ============================================================
+
+create or replace function enforce_transport_lifecycle()
+returns trigger
+language plpgsql
+set search_path = public
+as $$
+begin
+  if tg_op = 'INSERT' then
+    if new.status <> 'pending' then
+      raise exception 'new transports must start pending';
+    end if;
+    new.started_at := null;
+    new.ended_at := null;
+    return new;
+  end if;
+
+  if new.doctor_id is distinct from old.doctor_id
+     or new.created_at is distinct from old.created_at then
+    raise exception 'transport owner and creation time are immutable';
+  end if;
+  if old.transport_code is not null and new.transport_code is distinct from old.transport_code then
+    raise exception 'assigned transport codes are immutable';
+  end if;
+  if new.source_type is distinct from old.source_type then
+    raise exception 'transport source is immutable';
+  end if;
+  if old.status in ('completed', 'aborted') then
+    raise exception 'terminal transports are read-only';
+  end if;
+
+  new.started_at := old.started_at;
+  new.ended_at := old.ended_at;
+  if new.status is distinct from old.status then
+    if not (
+      (old.status = 'pending' and new.status in ('active', 'aborted'))
+      or (old.status = 'active' and new.status in ('completed', 'aborted'))
+    ) then
+      raise exception 'illegal transport status transition: % -> %', old.status, new.status;
+    end if;
+    if new.status = 'active' then
+      new.started_at := now();
+    elsif new.status in ('completed', 'aborted') then
+      new.ended_at := now();
+    end if;
+  end if;
+  return new;
+end;
+$$;
+
+create trigger transports_lifecycle_guard
+  before insert or update on transports
+  for each row execute function enforce_transport_lifecycle();
+
+create or replace function reject_terminal_transport_child_insert()
+returns trigger
+language plpgsql
+set search_path = public
+as $$
+declare
+  parent_status text;
+begin
+  select status into parent_status from public.transports where id = new.transport_id;
+  if parent_status in ('completed', 'aborted') then
+    raise exception 'cannot add records to a terminal transport';
+  end if;
+  return new;
+end;
+$$;
+
+create trigger alerts_reject_terminal_transport_insert
+  before insert on alerts
+  for each row execute function reject_terminal_transport_child_insert();
+
+create trigger sensor_readings_reject_terminal_transport_insert
+  before insert on sensor_readings
+  for each row execute function reject_terminal_transport_child_insert();
+
+create or replace function acquire_worker_lease(
+  p_name text,
+  p_holder text,
+  p_ttl_seconds integer
+)
+returns boolean
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  lease_acquired boolean;
+begin
+  insert into public.worker_leases (name, holder, expires_at)
+  values (p_name, p_holder, now() + make_interval(secs => p_ttl_seconds))
+  on conflict (name) do update
+    set holder = excluded.holder,
+        expires_at = excluded.expires_at
+    where public.worker_leases.expires_at <= now()
+       or public.worker_leases.holder = p_holder
+  returning holder = p_holder and expires_at > now() into lease_acquired;
+
+  return coalesce(lease_acquired, false);
+end;
+$$;
+revoke all on function acquire_worker_lease(text, text, integer) from public, anon, authenticated;
+grant execute on function acquire_worker_lease(text, text, integer) to service_role;
 
 -- Every new auth.users row gets a matching profiles row, always
 -- starting as patient_family.
@@ -210,17 +329,7 @@ create policy "transports_select_family_linked" on transports for select
     where tv.transport_id = transports.id and tv.profile_id = auth.uid()
   ));
 
-create policy "transports_insert_doctor" on transports for insert
-  with check (
-    doctor_id = auth.uid()
-    and exists (select 1 from profiles where id = auth.uid() and role = 'doctor')
-  );
-
-create policy "transports_update_doctor_own" on transports for update
-  using (doctor_id = auth.uid())
-  with check (doctor_id = auth.uid());
--- No policy for patient_family beyond select — they cannot touch
--- temp_mode or system_active no matter what the frontend renders.
+-- No authenticated INSERT or UPDATE policies: transport writes go through FastAPI.
 
 create policy "viewers_select_doctor" on transport_viewers for select
   using (exists (select 1 from transports t where t.id = transport_viewers.transport_id and t.doctor_id = auth.uid()));
@@ -251,9 +360,6 @@ create policy "alerts_select_family_linked" on alerts for select
     where tv.transport_id = alerts.transport_id and tv.profile_id = auth.uid()
   ));
 
-create policy "alerts_update_doctor_resolve" on alerts for update
-  using (exists (select 1 from transports t where t.id = alerts.transport_id and t.doctor_id = auth.uid()))
-  with check (exists (select 1 from transports t where t.id = alerts.transport_id and t.doctor_id = auth.uid()));
 -- No insert policy: only service_role writes alerts.
 
 create policy "ai_messages_select_participants" on ai_messages for select
@@ -274,6 +380,25 @@ create policy "ai_messages_insert_participants" on ai_messages for insert
 -- transport_secrets and doctor_invite_codes intentionally have
 -- ZERO policies — RLS enabled + no policy = fully denied to
 -- anon/authenticated. Only service_role bypasses RLS.
+
+do $$
+declare
+  table_name text;
+begin
+  if exists (select 1 from pg_publication where pubname = 'supabase_realtime') then
+    foreach table_name in array array['transports', 'sensor_readings', 'alerts'] loop
+      if not exists (
+        select 1 from pg_publication_tables
+        where pubname = 'supabase_realtime'
+          and schemaname = 'public'
+          and tablename = table_name
+      ) then
+        execute format('alter publication supabase_realtime add table public.%I', table_name);
+      end if;
+    end loop;
+  end if;
+end;
+$$;
 
 -- ============================================================
 -- BOOTSTRAPPING: the first doctor can't invite themselves.

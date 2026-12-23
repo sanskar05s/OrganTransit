@@ -1,15 +1,15 @@
-from fastapi import Header, HTTPException, status
+from fastapi import Depends, Header, HTTPException, status
 
 from supabase_client import supabase
 
 
-async def get_current_user(authorization: str = Header(...)) -> dict:
+async def get_current_user(authorization: str | None = Header(default=None)) -> dict:
     """
     Verifies the Supabase JWT the frontend sends (as `Authorization:
     Bearer <token>`) and returns {"id": ..., "role": ...} for the
     calling user. Raises 401 if the token is missing or invalid.
     """
-    if not authorization.startswith("Bearer "):
+    if not authorization or not authorization.startswith("Bearer "):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="missing bearer token")
     token = authorization.removeprefix("Bearer ").strip()
 
@@ -28,6 +28,12 @@ async def get_current_user(authorization: str = Header(...)) -> dict:
     return {"id": user.id, "role": role}
 
 
+async def require_doctor(user: dict = Depends(get_current_user)) -> dict:
+    if user.get("role") != "doctor":
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="doctor role required")
+    return user
+
+
 def require_doctor_for_transport(transport_id: str, user: dict) -> None:
     """
     Confirms `user` is the doctor who owns `transport_id`. Call this
@@ -35,6 +41,8 @@ def require_doctor_for_transport(transport_id: str, user: dict) -> None:
     the service-role client does NOT enforce this for you the way
     RLS would for a normal user-scoped client.
     """
+    if user.get("role") != "doctor":
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="doctor role required")
     row = supabase.table("transports").select("doctor_id").eq("id", transport_id).execute()
     if not row.data:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="transport not found")

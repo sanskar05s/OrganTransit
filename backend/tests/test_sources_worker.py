@@ -1,0 +1,132 @@
+import asyncio
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+
+import pytest
+
+import sources
+import worker
+import transports
+import control
+import poller
+from test_lifecycle import FakeSupabase, setup_client, seed_transport
+
+
+def test_rules_thresholds_and_missing_acceleration():
+    from rules import evaluate
+
+    assert evaluate({"temp": 8, "ax": None, "ay": 0, "az": 1}, "cold") == []
+    checks = evaluate({"temp": 9, "ax": 0, "ay": 0, "az": 1.6, "tilt": 46, "ldr": 1999}, "cold")
+    assert [kind for kind, _ in checks] == ["temperature", "acceleration", "tiltAngle", "boxStatus"]
+    assert evaluate({"temp": 20, "ax": 0, "ay": 0, "az": 1}, "perfusion") == []
+
+
+def test_simulated_source_is_deterministic_and_has_scenarios():
+    start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    source = sources.SimulatedSource("stable-id", "demo", start)
+    first = source.read(start + timedelta(seconds=10))
+    assert first.values == source.read(start + timedelta(seconds=10)).values
+    assert first.values["hum"] in range(55, 71)
+    assert source.read(start + timedelta(seconds=62)).values["temp"] > 30
+    shock = source.read(start + timedelta(seconds=70)).values
+    assert (shock["ax"] ** 2 + shock["ay"] ** 2 + shock["az"] ** 2) ** 0.5 == 1.8
+    assert source.read(start + timedelta(seconds=74)).values["ldr"] == 800
+    assert source.read(start + timedelta(seconds=80)).values["tilt"] == 55
+
+
+def test_blynk_source_ok_and_no_data(monkeypatch):
+    async def values(_token, _pins):
+        return {"temp": 4.5, "hum": None}
+
+    monkeypatch.setattr(sources, "blynk_get_all", values)
+    result = asyncio.run(sources.BlynkSource("test-token").read())
+    assert result.ok is True
+    assert result.values["temp"] == 4.5
+
+    async def empty(_token, _pins):
+        return {"temp": None}
+
+    monkeypatch.setattr(sources, "blynk_get_all", empty)
+    result = asyncio.run(sources.BlynkSource("test-token").read())
+    assert result.ok is False and result.error == "no data from device"
+
+
+def test_process_transport_inserts_and_no_data_skips(monkeypatch):
+    db = FakeSupabase()
+    seed_transport(db, status="active", token="test-token")
+    monkeypatch.setattr(worker, "supabase", db)
+    monkeypatch.setattr(poller, "supabase", db)
+
+    class Source:
+        def __init__(self, result): self.result = result
+        def read(self): return self.result
+
+    monkeypatch.setattr(worker, "make_source", lambda *_: Source(sources.ReadingResult({"temp": 4, "ax": 0, "ay": 0, "az": 1}, True)))
+    assert asyncio.run(worker.process_transport(db.tables["transports"][0])) is True
+    assert len(db.tables["sensor_readings"]) == 1
+    monkeypatch.setattr(worker, "make_source", lambda *_: Source(sources.ReadingResult({}, False, "no data from device")))
+    assert asyncio.run(worker.process_transport(db.tables["transports"][0])) is False
+    assert len(db.tables["sensor_readings"]) == 1
+
+
+def test_process_transport_marks_offline_after_three_failures(monkeypatch):
+    db = FakeSupabase()
+    seed_transport(db, status="active", token="test-token")
+    monkeypatch.setattr(worker, "supabase", db)
+    monkeypatch.setattr(poller, "supabase", db)
+    class Source:
+        def read(self): return sources.ReadingResult({}, False, "no data from device")
+    monkeypatch.setattr(worker, "make_source", lambda *_: Source())
+    failures = {}
+    transport = db.tables["transports"][0]
+    for _ in range(3):
+        asyncio.run(worker.process_transport(transport, failures))
+    assert transport["device_online"] is False
+    assert transport["last_error"] == "no data from device"
+
+    class OnlineSource:
+        def read(self): return sources.ReadingResult({"temp": 4, "ax": 0, "ay": 0, "az": 1}, True)
+    monkeypatch.setattr(worker, "make_source", lambda *_: OnlineSource())
+    assert asyncio.run(worker.process_transport(transport, failures)) is True
+    assert transport["device_online"] is True and transport["last_error"] is None
+
+
+def test_worker_continues_after_transport_error(monkeypatch):
+    seen = []
+    async def process(transport, _failures):
+        seen.append(transport["id"])
+        if transport["id"] == "bad":
+            raise RuntimeError("no details logged")
+    monkeypatch.setattr(worker, "process_transport", process)
+    asyncio.run(worker.process_transports([{"id": "bad"}, {"id": "good"}], {}))
+    assert seen == ["bad", "good"]
+
+
+def test_simulated_transport_api_skips_blynk(monkeypatch):
+    client, db = setup_client(monkeypatch)
+    response = client.post("/transports", json={"source": "simulated"})
+    assert response.status_code == 201
+    transport = response.json()["transport"]
+    assert transport["source_type"] == "simulated"
+    transport_id = transport["id"]
+    assert client.post(f"/transports/{transport_id}/start").json()["device_synced"] is True
+    assert db.blynk_calls == []
+    assert client.post(f"/transports/{transport_id}/mode", json={"mode": "demo"}).json()["device_synced"] is True
+    assert client.post(f"/transports/{transport_id}/system", json={"active": False}).json()["device_synced"] is True
+    assert client.post(f"/transports/{transport_id}/secrets", json={"blynk_auth_token": "test-token"}).status_code == 409
+
+
+def test_create_rejects_invalid_source(monkeypatch):
+    client, _db = setup_client(monkeypatch)
+    assert client.post("/transports", json={"source": "unknown"}).status_code == 422
+
+
+def test_worker_lease_fake_rpc(monkeypatch):
+    class RpcDb:
+        def rpc(self, name, payload):
+            assert name == "acquire_worker_lease"
+            assert payload["p_name"] == "poller" and payload["p_ttl_seconds"] == 15
+            return SimpleNamespace(execute=lambda: SimpleNamespace(data=True))
+
+    monkeypatch.setattr(worker, "supabase", RpcDb())
+    assert worker.acquire_lease("test-holder") is True

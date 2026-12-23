@@ -11,12 +11,35 @@ async function authedFetch(path, session, options = {}) {
   })
   if (!res.ok) {
     const body = await res.json().catch(() => ({}))
-    throw new Error(body.detail || `request failed: ${res.status}`)
+    const detail = body.detail
+    const message = typeof detail === 'string'
+      ? detail
+      : Array.isArray(detail)
+        ? detail.map((item) => (typeof item === 'string' ? item : item?.msg || item?.message)).filter(Boolean).join('; ')
+        : detail && typeof detail === 'object'
+          ? detail.message || detail.msg || `request failed: ${res.status}`
+          : `request failed: ${res.status}`
+    throw new Error(message)
   }
   return res.json()
 }
 
 export const api = {
+  createTransport: (session, source = 'blynk') =>
+    authedFetch('/transports', session, { method: 'POST', body: JSON.stringify({ source }) }),
+
+  startTransport: (transportId, session) =>
+    authedFetch(`/transports/${transportId}/start`, session, { method: 'POST' }),
+
+  completeTransport: (transportId, session) =>
+    authedFetch(`/transports/${transportId}/complete`, session, { method: 'POST' }),
+
+  abortTransport: (transportId, session) =>
+    authedFetch(`/transports/${transportId}/abort`, session, { method: 'POST' }),
+
+  secretsStatus: (transportId, session) =>
+    authedFetch(`/transports/${transportId}/secrets/status`, session),
+
   chat: (transportId, session, message) =>
     authedFetch(`/transports/${transportId}/ai/chat`, session, {
       method: 'POST',

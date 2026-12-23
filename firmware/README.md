@@ -4,7 +4,7 @@
 
 1. Copy `secrets.example.h` to `secrets.h` in this sketch folder and replace the five placeholder values with the Wi-Fi and Blynk settings for your device. Keep `secrets.h` local; it is git-ignored.
 2. Install the ESP32 board support and the Blynk, DHT sensor library (Adafruit), Adafruit Unified Sensor, and TinyGPSPlus libraries. `Wire` is part of the ESP32/Arduino core. The Adafruit MPU6050 and Adafruit Sensor include lines are commented out; the firmware uses raw I2C for the MPU6050, so the Adafruit MPU6050 driver is not used.
-3. Open `v1.ino` in Arduino IDE, select the ESP32 DevKit V1 compatible ESP32 board and the connected serial port, then choose **Verify** to compile and **Upload** to flash. The current directory is named `firmware` while the sketch file is `v1.ino`; Arduino IDE requires the sketch directory and `.ino` basename to match. For IDE verification without renaming the repository file, use a temporary folder named `v1` containing copies of `v1.ino`, `secrets.h`, and any local dependencies.
+3. Open `v1/v1.ino` in Arduino IDE, select the ESP32 DevKit V1 compatible ESP32 board and the connected serial port, then choose **Verify** to compile and **Upload** to flash. The sketch directory `firmware/v1` matches the `.ino` basename `v1`, as required by Arduino IDE.
 
 ## Hardware map
 

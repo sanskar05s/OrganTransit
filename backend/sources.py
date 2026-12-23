@@ -1,0 +1,85 @@
+from dataclasses import dataclass
+from datetime import datetime, timezone
+import hashlib
+import math
+
+from blynk import blynk_get_all
+from poller import resolve_pins
+
+
+@dataclass
+class ReadingResult:
+    values: dict
+    ok: bool
+    error: str | None = None
+
+
+class BlynkSource:
+    def __init__(self, token: str, pins: dict | None = None):
+        self.token = token
+        self.pins = resolve_pins(pins)
+
+    async def read(self, now=None) -> ReadingResult:
+        if not self.token:
+            return ReadingResult({}, False, "no data from device")
+        values = await blynk_get_all(self.token, self.pins)
+        if any(value is not None for value in values.values()):
+            return ReadingResult(values, True)
+        return ReadingResult(values, False, "no data from device")
+
+
+class SimulatedSource:
+    ROUTE = (
+        (19.0760, 72.8777), (19.0880, 72.8770), (19.1000, 72.8763),
+        (19.1120, 72.8755), (19.1240, 72.8747), (19.1360, 72.8738),
+        (19.1480, 72.8729), (19.1600, 72.8720), (19.1720, 72.8710),
+        (19.1840, 72.8700), (19.1960, 72.8689), (19.2080, 72.8678),
+        (19.2200, 72.8667), (19.2320, 72.8655), (19.2440, 72.8643),
+        (19.2560, 72.8631), (19.2680, 72.8618), (19.2800, 72.8605),
+        (19.2920, 72.8592), (19.3040, 72.8578), (19.3160, 72.8564),
+        (19.3280, 72.8550), (19.3400, 72.8535), (19.3520, 72.8520),
+        (19.3640, 72.8505), (19.3760, 72.8490), (19.3880, 72.8474),
+        (19.4000, 72.8458), (19.4120, 72.8442), (19.4240, 72.8425),
+    )
+
+    def __init__(self, seed: str, mode: str, started_at):
+        self.seed, self.mode, self.started_at = str(seed), mode, started_at
+
+    def read(self, now=None) -> ReadingResult:
+        current = now or datetime.now(timezone.utc)
+        if isinstance(current, str):
+            current = datetime.fromisoformat(current.replace("Z", "+00:00"))
+        if current.tzinfo is None:
+            current = current.replace(tzinfo=timezone.utc)
+        start = self.started_at
+        if isinstance(start, str):
+            start = datetime.fromisoformat(start.replace("Z", "+00:00"))
+        if start.tzinfo is None:
+            start = start.replace(tzinfo=timezone.utc)
+        tick = max(0, int((current - start).total_seconds()))
+        digest = hashlib.sha256(f"{self.seed}:{tick}".encode()).digest()
+        noise = (int.from_bytes(digest[:4], "big") / 0xFFFFFFFF - 0.5) * 0.4
+        low, high = {"cold": (2, 8), "perfusion": (20, 37), "demo": (25, 30)}.get(self.mode, (2, 8))
+        temp = (low + high) / 2 + noise
+        phase = tick % 83
+        if phase >= 60 and phase < 70:
+            temp = high + 2.0 + noise
+        ax, ay, az, ldr, tilt = 0.02 + noise / 10, -0.01, 1.0, 3000, 4.0
+        if 70 <= phase < 73:
+            ax, ay, az = 0.0, 0.0, 1.8
+        elif 73 <= phase < 78:
+            ldr = 800
+        if 78 <= phase < 83:
+            tilt = 55.0
+        route_index = (tick // 120) % len(self.ROUTE)
+        lat, lng = self.ROUTE[route_index]
+        values = {"temp": round(temp, 2), "hum": 55 + digest[4] % 16,
+                  "ax": round(ax, 2), "ay": ay, "az": az, "ldr": ldr,
+                  "tilt": tilt, "lat": lat, "lng": lng}
+        return ReadingResult(values, True)
+
+
+def make_source(transport: dict, secrets: dict | None):
+    if transport.get("source_type", "blynk") == "simulated":
+        return SimulatedSource(transport["id"], transport.get("temp_mode", "cold"), transport.get("started_at"))
+    return BlynkSource((secrets or {}).get("blynk_auth_token", ""), (secrets or {}).get("blynk_pin_map"))

@@ -1,9 +1,12 @@
+import re
+
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, field_validator
 
 from supabase_client import supabase
-from deps import get_current_user, require_doctor_for_transport
+from deps import require_doctor, require_doctor_for_transport
 from blynk import blynk_set
+from lifecycle import raise_lifecycle_conflict
 
 router = APIRouter(prefix="/transports/{transport_id}", tags=["control"])
 
@@ -25,19 +28,29 @@ class ModeBody(BaseModel):
 
 
 @router.post("/mode")
-async def set_mode(transport_id: str, body: ModeBody, user: dict = Depends(get_current_user)):
+async def set_mode(transport_id: str, body: ModeBody, user: dict = Depends(require_doctor)):
     require_doctor_for_transport(transport_id, user)
+    transport = supabase.table("transports").select("status, source_type").eq("id", transport_id).execute()
+    if transport.data and transport.data[0]["status"] in {"completed", "aborted"}:
+        raise HTTPException(status_code=409, detail="terminal transports are read-only")
     if body.mode not in MODE_TO_BLYNK_VALUE:
         raise HTTPException(status_code=400, detail="invalid mode")
 
-    supabase.table("transports").update({"temp_mode": body.mode}).eq("id", transport_id).execute()
+    try:
+        supabase.table("transports").update({"temp_mode": body.mode}).eq("id", transport_id).execute()
+    except Exception as exc:
+        raise_lifecycle_conflict(exc)
+        raise
 
+    if transport.data and transport.data[0].get("source_type", "blynk") == "simulated":
+        return {"status": "ok", "temp_mode": body.mode, "device_synced": True}
     secrets = _get_secrets(transport_id)
+    device_synced = False
     if secrets and secrets.get("blynk_auth_token"):
         pins = secrets.get("blynk_pin_map") or {}
-        await blynk_set(secrets["blynk_auth_token"], pins.get("mode", "V9"), MODE_TO_BLYNK_VALUE[body.mode])
+        device_synced = await blynk_set(secrets["blynk_auth_token"], pins.get("mode", "V9"), MODE_TO_BLYNK_VALUE[body.mode])
 
-    return {"status": "ok", "temp_mode": body.mode}
+    return {"status": "ok", "temp_mode": body.mode, "device_synced": device_synced}
 
 
 class SystemBody(BaseModel):
@@ -45,37 +58,88 @@ class SystemBody(BaseModel):
 
 
 @router.post("/system")
-async def set_system(transport_id: str, body: SystemBody, user: dict = Depends(get_current_user)):
+async def set_system(transport_id: str, body: SystemBody, user: dict = Depends(require_doctor)):
     require_doctor_for_transport(transport_id, user)
 
-    supabase.table("transports").update({"system_active": body.active}).eq("id", transport_id).execute()
+    transport = supabase.table("transports").select("status, source_type").eq("id", transport_id).execute()
+    if not transport.data:
+        raise HTTPException(status_code=404, detail="transport not found")
+    if transport.data[0]["status"] != "active":
+        raise HTTPException(status_code=409, detail="system control requires an active transport")
 
+    try:
+        supabase.table("transports").update({"system_active": body.active}).eq("id", transport_id).execute()
+    except Exception as exc:
+        raise_lifecycle_conflict(exc)
+        raise
+
+    if transport.data[0].get("source_type", "blynk") == "simulated":
+        return {"status": "ok", "system_active": body.active, "device_synced": True}
     secrets = _get_secrets(transport_id)
+    device_synced = False
     if secrets and secrets.get("blynk_auth_token"):
         pins = secrets.get("blynk_pin_map") or {}
-        await blynk_set(secrets["blynk_auth_token"], pins.get("ctrl", "V8"), 1 if body.active else 0)
+        device_synced = await blynk_set(secrets["blynk_auth_token"], pins.get("ctrl", "V8"), 1 if body.active else 0)
 
-    return {"status": "ok", "system_active": body.active}
+    return {"status": "ok", "system_active": body.active, "device_synced": device_synced}
 
 
 class SecretsBody(BaseModel):
-    blynk_auth_token: str
+    blynk_auth_token: str = Field(min_length=1, max_length=128)
     blynk_pin_map: dict | None = None
-    ors_api_key: str | None = None
+    ors_api_key: str | None = Field(default=None, max_length=256)
+
+    @field_validator("blynk_auth_token", mode="before")
+    @classmethod
+    def strip_blynk_token(cls, value):
+        return value.strip() if isinstance(value, str) else value
+
+    @field_validator("blynk_pin_map")
+    @classmethod
+    def validate_pin_map(cls, value):
+        allowed = {"temp", "hum", "ax", "ay", "az", "lat", "lng", "ldr", "ctrl", "mode", "tilt"}
+        if value is not None:
+            if not isinstance(value, dict):
+                raise ValueError("blynk_pin_map must be an object")
+            for key, pin in value.items():
+                if key not in allowed:
+                    raise ValueError(f"unsupported Blynk pin key: {key}")
+                if not isinstance(pin, str) or re.fullmatch(r"V[0-9]{1,3}", pin) is None:
+                    raise ValueError(f"invalid Blynk pin for {key}")
+        return value
 
 
 @router.post("/secrets")
-async def set_secrets(transport_id: str, body: SecretsBody, user: dict = Depends(get_current_user)):
+async def set_secrets(transport_id: str, body: SecretsBody, user: dict = Depends(require_doctor)):
     """Doctor sets the Blynk token here instead of the old Settings modal
     writing it to localStorage. It lands in transport_secrets, which no
     browser-facing client can ever read."""
     require_doctor_for_transport(transport_id, user)
-    supabase.table("transport_secrets").upsert(
-        {
-            "transport_id": transport_id,
-            "blynk_auth_token": body.blynk_auth_token,
-            "blynk_pin_map": body.blynk_pin_map,
-            "ors_api_key": body.ors_api_key,
-        }
+    transport = supabase.table("transports").select("status, source_type").eq("id", transport_id).execute()
+    if not transport.data:
+        raise HTTPException(status_code=404, detail="transport not found")
+    if transport.data[0]["status"] != "pending":
+        raise HTTPException(status_code=409, detail="secrets can only be changed before the transport starts")
+    if transport.data[0].get("source_type", "blynk") == "simulated":
+        raise HTTPException(status_code=409, detail="secrets are not used by simulated transports")
+    fields_set = body.model_fields_set if hasattr(body, "model_fields_set") else body.__fields_set__
+    payload = {"transport_id": transport_id, "blynk_auth_token": body.blynk_auth_token}
+    if "blynk_pin_map" in fields_set:
+        payload["blynk_pin_map"] = body.blynk_pin_map
+    if "ors_api_key" in fields_set:
+        payload["ors_api_key"] = body.ors_api_key
+    existing = supabase.table("transport_secrets").select("transport_id").eq(
+        "transport_id", transport_id
     ).execute()
-    return {"status": "ok"}
+    if existing.data:
+        supabase.table("transport_secrets").update(payload).eq("transport_id", transport_id).execute()
+    else:
+        supabase.table("transport_secrets").insert(payload).execute()
+    return {"status": "ok", "has_blynk_token": bool(body.blynk_auth_token)}
+
+
+@router.get("/secrets/status")
+async def secrets_status(transport_id: str, user: dict = Depends(require_doctor)):
+    require_doctor_for_transport(transport_id, user)
+    secrets = _get_secrets(transport_id)
+    return {"has_blynk_token": bool((secrets or {}).get("blynk_auth_token"))}

@@ -6,6 +6,7 @@
 .env.*
 !.env.example
 **/secrets.h
+firmware/**/secrets.h
 *.pem
 *.key
 
@@ -15,6 +16,7 @@
 legacy/
 PROJECT_AUDIT.md
 LEGACY_AUDIT.md
+docs/
 notes/
 organ_data_*.csv
 
