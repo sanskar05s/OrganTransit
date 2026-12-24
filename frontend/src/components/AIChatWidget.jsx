@@ -7,6 +7,7 @@ export function AIChatWidget({ transportId }) {
   const [messages, setMessages] = useState([])
   const [input, setInput] = useState('')
   const [sending, setSending] = useState(false)
+  const [resetting, setResetting] = useState(false)
 
   async function send() {
     const text = input.trim()
@@ -21,6 +22,20 @@ export function AIChatWidget({ transportId }) {
       setMessages((m) => [...m, { role: 'assistant', content: `Error: ${e.message}` }])
     } finally {
       setSending(false)
+    }
+  }
+
+  async function reset() {
+    if (sending || resetting) return
+    setResetting(true)
+    try {
+      await api.clearChat(transportId, session)
+      setMessages([])
+      setInput('')
+    } catch (e) {
+      setMessages((m) => [...m, { role: 'assistant', content: `Error: ${e.message}` }])
+    } finally {
+      setResetting(false)
     }
   }
 
@@ -48,6 +63,9 @@ export function AIChatWidget({ transportId }) {
         />
         <button onClick={send} disabled={sending}>
           {sending ? '…' : 'Send'}
+        </button>
+        <button onClick={reset} disabled={sending || resetting}>
+          {resetting ? 'Resetting…' : 'Reset'}
         </button>
       </div>
     </div>

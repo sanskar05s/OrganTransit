@@ -1,14 +1,41 @@
-from pydantic_settings import BaseSettings
+from typing import Annotated
+
+from pydantic import field_validator, model_validator
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 
 class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+
     supabase_url: str
     supabase_service_role_key: str
     gemini_api_key: str
-    allowed_origins: str = "http://localhost:5173"  # comma-separated; add your deployed frontend URL
+    gemini_model: str = "gemini-3.8-flash"
+    allowed_origins: Annotated[list[str], NoDecode] = ["http://localhost:5173"]
+    env: str = "dev"
+    run_poller_in_api: bool = False
 
-    class Config:
-        env_file = ".env"
+    @field_validator("supabase_url")
+    @classmethod
+    def valid_supabase_url(cls, value):
+        if not value.startswith(("http://", "https://")):
+            raise ValueError("SUPABASE_URL must start with http:// or https://")
+        return value.rstrip("/")
+
+    @field_validator("allowed_origins", mode="before")
+    @classmethod
+    def parse_origins(cls, value):
+        if isinstance(value, str):
+            return [origin.strip() for origin in value.split(",") if origin.strip()]
+        return value
+
+    @model_validator(mode="after")
+    def validate_environment(self):
+        if self.env not in {"dev", "prod"}:
+            raise ValueError("ENV must be dev or prod")
+        if self.env == "prod" and any(origin == "*" or not origin.startswith("https://") for origin in self.allowed_origins):
+            raise ValueError("prod ALLOWED_ORIGINS must contain only explicit https:// origins")
+        return self
 
 
 settings = Settings()

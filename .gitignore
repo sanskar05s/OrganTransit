@@ -17,6 +17,9 @@ legacy/
 PROJECT_AUDIT.md
 LEGACY_AUDIT.md
 docs/
+!docs/
+docs/*
+!docs/DEPENDENCIES.md
 notes/
 organ_data_*.csv
 

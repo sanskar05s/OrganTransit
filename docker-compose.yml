@@ -1,0 +1,40 @@
+services:
+  api:
+    build: ./backend
+    env_file: ./backend/.env
+    environment:
+      ENV: dev
+      RUN_POLLER_IN_API: "false"
+      PORT: "8000"
+    ports:
+      - "8000:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+    depends_on: []
+
+  worker:
+    build: ./backend
+    command: ["python", "worker.py"]
+    env_file: ./backend/.env
+    environment:
+      ENV: dev
+      RUN_POLLER_IN_API: "false"
+    depends_on:
+      api:
+        condition: service_healthy
+
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        VITE_SUPABASE_URL: ${VITE_SUPABASE_URL}
+        VITE_SUPABASE_ANON_KEY: ${VITE_SUPABASE_ANON_KEY}
+        VITE_API_BASE: ${VITE_API_BASE:-http://localhost:8000}
+    ports:
+      - "5173:80"
+    depends_on:
+      api:
+        condition: service_healthy

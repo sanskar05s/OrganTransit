@@ -36,6 +36,12 @@ class Query:
         self.filters.append((key, value))
         return self
 
+    def order(self, *_args, **_kwargs):
+        return self
+
+    def limit(self, *_args, **_kwargs):
+        return self
+
     def insert(self, payload):
         return MutationQuery(self.db, self.name, "insert", payload)
 
@@ -44,6 +50,9 @@ class Query:
 
     def upsert(self, payload):
         return MutationQuery(self.db, self.name, "upsert", payload)
+
+    def delete(self):
+        return MutationQuery(self.db, self.name, "delete", None)
 
     def execute(self):
         rows = self.db.tables.setdefault(self.name, [])
@@ -96,6 +105,10 @@ class MutationQuery:
                 row = dict(self.payload)
                 rows.append(row)
             return SimpleNamespace(data=[dict(row)])
+        if self.operation == "delete":
+            removed = [row for row in rows if all(row.get(key) == value for key, value in self.filters)]
+            self.db.tables[self.name] = [row for row in rows if row not in removed]
+            return SimpleNamespace(data=[dict(row) for row in removed])
         for row in matched:
             row.update(self.payload)
         return SimpleNamespace(data=[dict(row) for row in matched])

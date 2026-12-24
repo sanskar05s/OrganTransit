@@ -122,7 +122,9 @@ create table alerts (
   type          text not null check (type in ('temperature', 'acceleration', 'tiltAngle', 'boxStatus')),
   message       text not null,
   resolved      boolean not null default false,
-  resolved_at   timestamptz
+  resolved_at   timestamptz,
+  ai_explanation text,
+  ai_explained_at timestamptz
 );
 create index idx_alerts_transport_ts on alerts (transport_id, ts desc);
 alter table alerts enable row level security;
@@ -368,14 +370,7 @@ create policy "ai_messages_select_participants" on ai_messages for select
     or exists (select 1 from transport_viewers tv where tv.transport_id = ai_messages.transport_id and tv.profile_id = auth.uid())
   );
 
-create policy "ai_messages_insert_participants" on ai_messages for insert
-  with check (
-    user_id = auth.uid()
-    and (
-      exists (select 1 from transports t where t.id = ai_messages.transport_id and t.doctor_id = auth.uid())
-      or exists (select 1 from transport_viewers tv where tv.transport_id = ai_messages.transport_id and tv.profile_id = auth.uid())
-    )
-  );
+-- AI writes are backend-only; browsers retain participant SELECT access.
 
 -- transport_secrets and doctor_invite_codes intentionally have
 -- ZERO policies — RLS enabled + no policy = fully denied to

@@ -1,7 +1,9 @@
-fastapi
-uvicorn[standard]
-supabase
-httpx
-python-dotenv
-pydantic-settings
-google-generativeai
+# Direct runtime dependencies. Versions captured locally; google-genai selected from current PyPI release.
+fastapi==0.168.3
+uvicorn[standard]==0.58.0
+pydantic==2.13.4
+supabase==2.31.0
+httpx==0.28.1
+python-dotenv==1.2.2
+pydantic-settings==2.16.4
+google-genai==3.12.0

@@ -45,11 +45,16 @@ async def process_transport(transport: dict, failure_counts: dict | None = None)
     box_status = "OPEN" if values.get("ldr") is not None and values["ldr"] < 2000 else (
         "CLOSED" if values.get("ldr") is not None else None
     )
-    supabase.table("sensor_readings").insert({
-        "transport_id": transport_id,
-        **{key: values.get(key) for key in READING_KEYS},
-        "box_status": box_status,
-    }).execute()
+    try:
+        supabase.table("sensor_readings").insert({
+            "transport_id": transport_id,
+            **{key: values.get(key) for key in READING_KEYS},
+            "box_status": box_status,
+        }).execute()
+    except Exception as exc:
+        if "terminal transport" in str(exc).lower():
+            return False
+        raise
     await evaluate_alerts(transport_id, transport.get("temp_mode", "cold"), values)
     _set_device_state(transport_id, True, None)
     return True

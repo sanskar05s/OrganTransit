@@ -47,12 +47,15 @@ export const api = {
     }),
 
   status: (transportId, session) =>
-    authedFetch(`/transports/${transportId}/ai/status`, session, { method: 'POST' }),
+    authedFetch(`/transports/${transportId}/ai/status`, session),
 
-  explainAlert: (transportId, session, alert) =>
+  clearChat: (transportId, session) =>
+    authedFetch(`/transports/${transportId}/ai/chat`, session, { method: 'DELETE' }),
+
+  explainAlert: (transportId, session, alertId) =>
     authedFetch(`/transports/${transportId}/ai/explain-alert`, session, {
       method: 'POST',
-      body: JSON.stringify({ alert }),
+      body: JSON.stringify({ alert_id: alertId }),
     }),
 
   setMode: (transportId, session, mode) =>

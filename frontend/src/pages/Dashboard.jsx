@@ -5,6 +5,7 @@ import { api } from '../api'
 import { SensorCards } from '../components/SensorCards'
 import { AlertBanner } from '../components/AlertBanner'
 import { AIChatWidget } from '../components/AIChatWidget'
+import { AIStatusPanel } from '../components/AIStatusPanel'
 import { SensorChart } from '../components/SensorChart'
 import { TransportMap } from '../components/TransportMap'
 
@@ -287,7 +288,7 @@ export default function Dashboard() {
         </div>
       </header>
 
-      <AlertBanner alerts={transport && ['pending', 'active'].includes(transport.status) ? alerts : []} />
+      <AlertBanner transportId={transport?.id} alerts={transport && ['pending', 'active'].includes(transport.status) ? alerts : []} />
       {deviceWarning && <div className="device-warning" role="status">{deviceWarning}</div>}
       {transport?.device_online === false && <div className="device-warning" role="status">Device offline{transport.last_error ? `: ${transport.last_error}` : ''}</div>}
       {latestReading?.ts && <div className="reading-time">Last reading: {new Date(latestReading.ts).toLocaleString()}</div>}
@@ -396,6 +397,7 @@ export default function Dashboard() {
             </>
           )}
 
+          <AIStatusPanel transportId={transport.id} />
           <AIChatWidget transportId={transport.id} />
         </>
       )}

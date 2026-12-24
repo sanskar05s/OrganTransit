@@ -1,215 +1,147 @@
-# 🏥 OrganTransit
+# OrganTransit
 
-Real-time Smart IoT monitoring for organ transport — temperature, motion, tilt, GPS, and container tampering — with role-based dashboards for doctors and patient families, and an AI assistant that reasons over the live sensor data instead of a static readout.
-2da4885 ( OrganTransit v2.5 - Added Map,Csv download ,Theme selection and chart)
-
-This is the current, running architecture. It replaces an earlier vanilla HTML/CSS/JS + Flask version; see [Notes on this repo's docs](#notes-on-this-repos-docs) at the bottom if you're comparing against older documentation.
-
----
-
-## Overview
-
-An ESP32 fitted with a DHT22, MPU6050, NEO-6M GPS, and an LDR reports transport conditions to Blynk every few seconds, unchanged from the original build. From there, a FastAPI backend polls Blynk server-side, evaluates alert thresholds, and writes everything into Supabase. A React dashboard reads that data in real time, gated by Supabase Auth and Postgres row-level security — so "doctor" and "patient family" are enforced by the database, not by which buttons the UI happens to hide.
+OrganTransit is a React and FastAPI application for monitoring organ transport conditions. It supports Blynk-backed hardware readings and a deterministic simulated source for development. Supabase supplies authentication, PostgreSQL storage, row-level security, and Realtime subscriptions.
 
 ## Architecture
 
-```
-ESP32 + Sensors (DHT22, MPU6050, NEO-6M GPS, LDR)
-        |  WiFi
-        v
-   Blynk Cloud                    <- unchanged from the original build
-        |  polled server-side; the auth token never reaches a browser
-        v
-+------------------------+
-|    FastAPI Backend      |----> Gemini API   (called server-side only)
-|  poller · AI proxy      |
-|  auth check · control   |
-+------------+-------------+
-             | writes sensor_readings + alerts
-             v
-+------------------------+
-|        Supabase          |   Postgres · Auth · Realtime · Row-Level Security
-+------------+-------------+
-             | realtime reads, gated by auth + RLS
-             v
-+------------------------+
-|     React Frontend       |   Doctor view · Patient-family view
-+------------------------+
+```text
+ESP32 sensors -> Blynk Cloud -> FastAPI worker -> Supabase tables / Realtime -> React dashboard
+                                      |                  |
+                                      +-> Gemini API      +-> authenticated browser reads
+React dashboard -> FastAPI control and AI routes
 ```
 
-**Hardware → Blynk** is unchanged. **Blynk → FastAPI** is new: the backend polls instead of the browser, so the Blynk token stays server-side. **FastAPI → Supabase** is new: every reading and alert gets a permanent row instead of living in a capped in-memory array. **Supabase → React** uses Supabase Realtime, so the dashboard updates without polling anything itself.
+The API and sensor worker are separate processes. The worker polls active transports every three seconds and uses a database lease so only one worker holder polls at a time. Blynk credentials stay in `transport_secrets` and are read by the backend.
 
----
+## What exists
 
-## Features
+- Supabase email/password accounts; doctor role requires an invite code.
+- Doctor-owned transports with pending, active, completed, and aborted lifecycle states.
+- Hardware (Blynk) and simulated readings, server-side alert rules, durable readings and alerts.
+- Doctor controls for temperature mode, system state, transport secrets, and lifecycle.
+- A React dashboard with sensor cards, history chart, Leaflet map, CSV download, theme toggle, and AI chat.
+- AI chat, structured status, and alert explanation endpoints. Chat history is stored server-side.
+- Firmware source and example secrets header under `firmware/v1/`.
 
-**Live now**
+## Not yet complete
 
-- Email/password auth via Supabase; the doctor role is gated behind an invite code, not a radio button
-- Row-level security — a patient-family account cannot write to a control endpoint no matter what the frontend renders
-- Real-time sensor cards (temperature, humidity, 3-axis acceleration, tilt, GPS) via Supabase Realtime
-- Server-side Blynk polling — no device token ever reaches a browser
-- Alert detection (temperature, acceleration, tilt, box tamper) evaluated server-side, persisted, and auto-resolved when conditions clear
-- Doctor controls: temperature mode, system on/off, Blynk token entry — all enforced server-side, not just hidden in the UI
-- AI chat grounded in the latest database reading, not whatever text the browser happens to send
-- Full sensor and alert history, permanently stored
-  <<<<<<< HEAD
+- Family transport linking and recipient invitations are not implemented. The current family dashboard does not provide a working link-code form or multi-transport selector.
+- Route planning, road distance, and ETA are not implemented.
+- Family medical document upload, ambulance simulation/dashboard, handover, PDF reports, interventions, offline buffering, audit log, and CI/deployment verification remain future work.
+- Hardware readings have not been verified as part of this local code change. Use simulated mode to exercise readings without an ESP32.
 
-**Not yet built**
+## Requirements
 
-- Temperature/humidity chart and the GPS map with route/ETA/distance tracking
-- CSV export
-- Frontend for the AI status panel and per-alert "Explain" button (the backend routes exist; nothing calls them yet)
-- Map indicator switching (blue dot / ambulance)
-- A "join with a share code" screen for family members (the `join_transport` function exists; no form calls it)
-- # Light theme and the rest of the original visual polish
-- Temperature/humidity chart (last 20 readings, same rolling window as the original)
-- Live GPS map with blue-dot / ambulance indicator switching and fullscreen
-- CSV export, sourced from Supabase instead of an in-memory array, with a per-row alert flag recomputed from that row's own values
-- Light / dark theme toggle
+- Windows: Python 3.11, Node.js 20.19 or newer, npm.
+- A Supabase project for application use.
+- A Blynk token only for hardware transports; a Gemini API key only for AI calls.
+- Docker Desktop is optional for the Compose path.
 
-**Not yet built**
+## Supabase setup
 
-- Route planning and ETA/distance tracking (search a start/destination, click-to-set on the map, live progress along the route) — the biggest remaining piece, deliberately not rushed into this pass
-- Frontend for the AI status panel and per-alert "Explain" button (the backend routes exist; nothing calls them yet)
-- A "join with a share code" screen for family members (the `join_transport` function exists; no form calls it)
-  > > > > > > > 2da4885 ( OrganTransit v2.5 - Added Map,Csv download ,Theme selection and chart)
-- Multi-doctor or hospital-level accounts
+For a new database, run `supabase/schema.sql` once in the Supabase SQL Editor. For an existing database created from the baseline, apply only unapplied migrations in order. `0002_transport_lifecycle.sql` is for older databases; the baseline already contains its changes. `0003_sources_and_worker.sql` adds simulated sources and worker leasing. `0004_ai_hardening.sql` adds cached alert explanations and removes browser AI-message inserts. Review migration SQL before applying it. Do not rerun the baseline over an existing populated database.
 
----
+## Local setup on Windows CMD
 
-## Tech stack
+Create `backend\.env` from the template and fill its values in your local editor. Create `frontend\.env` from its template; only the Supabase publishable/anon key belongs in the frontend.
 
-| Layer           | Technology                                                       |
-| --------------- | ---------------------------------------------------------------- |
-| Hardware        | ESP32 DevKit V1, DHT22, MPU6050, NEO-6M GPS, LDR                 |
-| Device cloud    | Blynk IoT                                                        |
-| Backend         | FastAPI (Python), httpx, supabase-py                             |
-| Database & auth | Supabase — Postgres, Auth, Realtime, Row-Level Security          |
-| Frontend        | React 18 (Vite), react-router-dom                                |
-| AI              | Google Gemini (`gemini-2.5-flash`), called only from the backend |
+```cmd
+cd /d "C:\Users\YARGANTIWAR\Desktop\Mini Project\OrganTransit\backend"
+python -m venv .venv
+.venv\Scripts\activate
+python -m pip install -r requirements-dev.txt
+copy .env.example .env
+```
 
----
+Start the API in the first CMD window:
 
-## Security model
+```cmd
+cd /d "C:\Users\YARGANTIWAR\Desktop\Mini Project\OrganTransit\backend"
+.venv\Scripts\activate
+python -m uvicorn main:app --reload --port 8000
+```
 
-The rewrite exists mainly for this section:
+Start the standalone worker in a second backend CMD window:
 
-- **Secrets never reach the browser.** The Blynk token and any other per-transport secret live in `transport_secrets`, a table with zero policies granted to any browser-facing role — only the backend's service-role key can read it.
-- **Roles are enforced by the database, not the UI.** Supabase Auth issues a JWT; the backend verifies it on every request; Postgres row-level security decides what each role can see or write. Hiding a button client-side stopped being the security boundary.
-- **The doctor role is gated.** New accounts always start as `patient_family`; becoming a doctor requires a one-time invite code redeemed through a database function, not a self-selected radio button at signup.
-- **The AI can't be fed fake data.** Prompts are built from the actual latest row in `sensor_readings` and open rows in `alerts`, looked up server-side — not from a string the client supplies.
-- **AI output is rendered as text, not HTML.** React interpolates model replies as plain text; nothing uses `dangerouslySetInnerHTML`, which is what made the old dashboard's "Explain" feature XSS-able.
+```cmd
+cd /d "C:\Users\YARGANTIWAR\Desktop\Mini Project\OrganTransit\backend"
+.venv\Scripts\activate
+python worker.py
+```
 
-## Hardware
+Start the frontend in a third CMD window:
 
-| Component     | Purpose                         | ESP32 Pin                    |
-| ------------- | ------------------------------- | ---------------------------- |
-| DHT22         | Temperature & humidity          | GPIO 4                       |
-| MPU6050       | Acceleration & tilt (I2C)       | GPIO 21 (SDA), GPIO 22 (SCL) |
-| NEO-6M        | GPS location (UART2)            | GPIO 16 (RX), GPIO 17 (TX)   |
-| LDR           | Box tamper / lid-open detection | GPIO 34 (ADC1)               |
-| Active buzzer | Local audio alert               | GPIO 25                      |
-| LED           | Local visual alert              | GPIO 2 (onboard)             |
-
-Wiring, the LDR voltage-divider circuit, and full setup are unchanged from before — see the header comments in `organ_transport_esp32.ino` and your existing Blynk console configuration. The Blynk datastreams (V0–V10) are unchanged too:
-
-| Pin   | Data        | Pin | Data                                  |
-| ----- | ----------- | --- | ------------------------------------- |
-| V0    | Temperature | V6  | Longitude                             |
-| V1    | Humidity    | V7  | LDR value                             |
-| V2–V4 | Accel X/Y/Z | V8  | System on/off (dashboard → device)    |
-| V5    | Latitude    | V9  | Temperature mode (dashboard → device) |
-|       |             | V10 | Tilt angle                            |
-
-## Temperature modes
-
-| Mode         | Range       | Used for                                       |
-| ------------ | ----------- | ---------------------------------------------- |
-| Cold Storage | 2°C – 8°C   | Kidneys, liver — standard cold-chain transport |
-| Perfusion    | 20°C – 37°C | Heart, lungs — machine perfusion               |
-| Demo         | 25°C – 30°C | Testing and presentations                      |
-
-## Alert thresholds
-
-| Alert        | Condition                                      |
-| ------------ | ---------------------------------------------- |
-| Temperature  | Outside the active mode's range                |
-| Acceleration | Magnitude > 1.5g                               |
-| Tilt angle   | > 45°                                          |
-| Box tamper   | LDR reading < 2000 (light detected → lid open) |
-
----
-
-## Getting started
-
-Full walkthrough — Supabase project setup, seeding the first invite code, both `.env` files, troubleshooting — is in **`SETUP_GUIDE.md`**. Short version once Supabase is set up:
-
-```bash
-# backend
-cd backend
-python3 -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt
-cp .env.example .env   # fill in Supabase + Gemini values
-uvicorn main:app --reload --port 8000
-
-# frontend, in a second terminal
-cd frontend
-npm install
-cp .env.example .env   # fill in Supabase URL + anon key
+```cmd
+cd /d "C:\Users\YARGANTIWAR\Desktop\Mini Project\OrganTransit\frontend"
+copy .env.example .env
+npm ci
 npm run dev
 ```
 
-## Project structure
+Open `http://localhost:5173`. `/health` is the API liveness endpoint; `/health/deep` checks Supabase and is rate limited. For a no-hardware demo, create a transport with **Simulated demo**, then start it while the worker is running.
 
-```
-<<<<<<< HEAD
-organ-transport-monitor/
-=======
-OrganTransit/
->>>>>>> 2da4885 ( OrganTransit v2.5 - Added Map,Csv download ,Theme selection and chart)
-├── README.md
-├── SETUP_GUIDE.md
-├── supabase/
-│   └── schema.sql              # tables, RLS policies, auth functions
-├── backend/
-│   ├── main.py                 # FastAPI app, CORS, router wiring
-│   ├── config.py                # env var settings
-│   ├── supabase_client.py       # service-role Supabase client
-│   ├── deps.py                  # JWT verification, doctor-ownership check
-│   ├── blynk.py                 # async Blynk REST helpers
-│   ├── poller.py                # background poll → write → alert loop
-│   ├── ai.py                    # /chat /status /explain-alert (Gemini proxy)
-│   ├── control.py               # mode / system / secrets endpoints
-│   └── requirements.txt
-└── frontend/
-    ├── src/
-    │   ├── pages/                # Login, Signup, Dashboard
-<<<<<<< HEAD
-    │   ├── components/           # SensorCards, AlertBanner, AIChatWidget, ...
-=======
-    │   ├── components/           # SensorCards, SensorChart, TransportMap,
-    │   │                         # AlertBanner, AIChatWidget, ProtectedRoute
->>>>>>> 2da4885 ( OrganTransit v2.5 - Added Map,Csv download ,Theme selection and chart)
-    │   ├── context/               # AuthContext
-    │   ├── supabaseClient.js
-    │   └── api.js                 # calls to the FastAPI backend
-    └── package.json
+## Environment variables
+
+| Variable | Used by | Purpose |
+| --- | --- | --- |
+| `SUPABASE_URL` | Backend | Supabase project URL |
+| `SUPABASE_SERVICE_ROLE_KEY` | Backend only | Service-role access; keep private |
+| `GEMINI_API_KEY` | Backend | Gemini API authentication |
+| `GEMINI_MODEL` | Backend | Model identifier; default `gemini-3.8-flash` |
+| `ALLOWED_ORIGINS` | Backend | Comma-separated browser origins |
+| `ENV` | Backend | `dev` or `prod`; default `dev` |
+| `RUN_POLLER_IN_API` | Backend | Defaults false; standalone worker is preferred |
+| `VITE_SUPABASE_URL` | Frontend | Public Supabase URL |
+| `VITE_SUPABASE_ANON_KEY` | Frontend | Public publishable/anon key only |
+| `VITE_API_BASE` | Frontend | FastAPI base URL |
+
+## Tests and build
+
+```cmd
+cd /d "C:\Users\YARGANTIWAR\Desktop\Mini Project\OrganTransit\backend"
+python -m pytest -q
+python ..\scripts\check_no_secrets.py
+cd /d "C:\Users\YARGANTIWAR\Desktop\Mini Project\OrganTransit\frontend"
+npm ci
+npm run build
+npm audit --omit=dev --audit-level=high
 ```
 
-## Roadmap
+On some Windows sandbox setups, Vite's default config loader cannot read its parent directory. If that occurs, use `npm run build -- --configLoader native`.
 
-<<<<<<< HEAD
-Near-term, building on what already exists: the chart and map (both backend routes are ready, it's frontend work), CSV export, and the family share-code screen.
-=======
-Near-term: route planning and ETA (search, click-to-set, live progress), wiring the frontend up to the already-live `/status` and `/explain-alert` routes, and the family share-code screen.
+## Docker Compose
 
-> > > > > > > 2da4885 ( OrganTransit v2.5 - Added Map,Csv download ,Theme selection and chart)
+Create the local env files first. From CMD, set the public frontend build variables for the current window, then run Compose:
 
-Further out: trend-based alerts instead of pure thresholds, SMS/email notifications off the same server-side alert events, multi-doctor and hospital-level accounts, and eventually dropping Blynk in favor of the ESP32 talking to FastAPI directly.
+```cmd
+set VITE_SUPABASE_URL=https://your-project.supabase.co
+set VITE_SUPABASE_ANON_KEY=your-publishable-key
+set VITE_API_BASE=http://localhost:8000
+docker compose up --build
+```
 
----
+Compose starts API, worker, and static frontend services. The `VITE_*` values are compiled into the public frontend bundle; never pass a service-role key or other server secret as a frontend build argument.
 
-## Notes on this repo's docs
+## Deployment outline
 
-If `PROJECT_EXPLANATION.md` is still around from the earlier version, it describes the _old_ architecture in detail — Blynk polled straight from the browser, `localStorage` for auth and secrets, Flask instead of FastAPI. It hasn't been updated to match what's actually running now and shouldn't be relied on for anything beyond the hardware sections, which are still accurate.
+Deployment is not configured or verified in this repository. A host must keep the FastAPI API and worker continuously running as separate processes, serve the frontend as static files with SPA fallback, provide backend environment variables through its secret manager, set the exact HTTPS frontend origin in `ALLOWED_ORIGINS`, and set Supabase Auth site/redirect URLs to the deployed frontend. Confirm `/health` and `/health/deep`, then run the simulated transport walkthrough before considering hardware. No hosting provider has been selected here.
+
+## Security notes
+
+- Backend routes verify Supabase JWTs and check doctor role and transport ownership.
+- Supabase RLS limits browser reads; backend writes use the service role.
+- Blynk and Gemini credentials are server-side. `backend/.env` and firmware `secrets.h` are ignored by Git.
+- The AI receives database-loaded sensor/alert context, keeps chat history in the backend database, and renders model text through normal React text interpolation.
+- Production settings require HTTPS origins and disable the API docs.
+
+## Project layout
+
+```text
+backend/             FastAPI routes, AI, Blynk source, worker, tests
+frontend/            React/Vite dashboard
+firmware/v1/         ESP32 sketch and local secrets headers
+supabase/            Baseline schema and unapplied upgrade migrations
+scripts/             Local repository safety checks
+```
+
+Use the protected repository branch policy for any future commits; this README does not perform Git operations.

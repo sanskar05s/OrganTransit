@@ -1,3 +1,4 @@
+import asyncio
 from fastapi import Depends, Header, HTTPException, status
 
 from supabase_client import supabase
@@ -14,7 +15,7 @@ async def get_current_user(authorization: str | None = Header(default=None)) -> 
     token = authorization.removeprefix("Bearer ").strip()
 
     try:
-        user_resp = supabase.auth.get_user(token)
+        user_resp = await asyncio.to_thread(supabase.auth.get_user, token)
     except Exception:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="invalid or expired token")
 
@@ -22,7 +23,9 @@ async def get_current_user(authorization: str | None = Header(default=None)) -> 
     if not user:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="invalid or expired token")
 
-    profile = supabase.table("profiles").select("role").eq("id", user.id).execute()
+    profile = await asyncio.to_thread(
+        lambda: supabase.table("profiles").select("role").eq("id", user.id).execute()
+    )
     role = profile.data[0]["role"] if profile.data else "patient_family"
 
     return {"id": user.id, "role": role}
@@ -34,7 +37,7 @@ async def require_doctor(user: dict = Depends(get_current_user)) -> dict:
     return user
 
 
-def require_doctor_for_transport(transport_id: str, user: dict) -> None:
+async def require_doctor_for_transport(transport_id: str, user: dict) -> None:
     """
     Confirms `user` is the doctor who owns `transport_id`. Call this
     explicitly in any route that lets a doctor control a transport —
@@ -43,7 +46,9 @@ def require_doctor_for_transport(transport_id: str, user: dict) -> None:
     """
     if user.get("role") != "doctor":
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="doctor role required")
-    row = supabase.table("transports").select("doctor_id").eq("id", transport_id).execute()
+    row = await asyncio.to_thread(
+        lambda: supabase.table("transports").select("doctor_id").eq("id", transport_id).execute()
+    )
     if not row.data:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="transport not found")
     if row.data[0]["doctor_id"] != user["id"]:

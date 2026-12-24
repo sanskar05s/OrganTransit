@@ -3,8 +3,9 @@ import logging
 import os
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 from config import settings
 from poller import poller_loop
@@ -15,11 +16,18 @@ from transports import router as transports_router
 logging.getLogger("httpx").setLevel(logging.WARNING)
 
 
+def documentation_urls(environment: str):
+    return (None, None, None) if environment == "prod" else ("/docs", "/redoc", "/openapi.json")
+
+
+DOCS_URL, REDOC_URL, OPENAPI_URL = documentation_urls(settings.env)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     task = None
-    if os.getenv("RUN_POLLER_IN_API", "false").lower() == "true":
-        if os.getenv("ENV", "").lower() == "prod":
+    if settings.run_poller_in_api:
+        if settings.env == "prod":
             logging.getLogger(__name__).warning("RUN_POLLER_IN_API is enabled in production")
         task = asyncio.create_task(poller_loop())
     yield
@@ -27,12 +35,35 @@ async def lifespan(app: FastAPI):
         task.cancel()
 
 
-app = FastAPI(title="Organ Transport Monitor API", lifespan=lifespan)
+app = FastAPI(
+    title="Organ Transport Monitor API",
+    lifespan=lifespan,
+    docs_url=DOCS_URL,
+    redoc_url=REDOC_URL,
+    openapi_url=OPENAPI_URL,
+)
+
+
+@app.middleware("http")
+async def security_and_body_limit(request: Request, call_next):
+    content_length = request.headers.get("content-length")
+    if content_length and content_length.isdigit() and int(content_length) > 65536:
+        response = JSONResponse({"detail": "request body too large"}, status_code=413)
+    else:
+        body = await request.body()
+        if len(body) > 65536:
+            response = JSONResponse({"detail": "request body too large"}, status_code=413)
+        else:
+            response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["X-Frame-Options"] = "DENY"
+    return response
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[origin.strip() for origin in settings.allowed_origins.split(",") if origin.strip()],
-    allow_methods=["GET", "POST"],
+    allow_origins=settings.allowed_origins,
+    allow_methods=["GET", "POST", "DELETE"],
     allow_headers=["Authorization", "Content-Type"],
 )
 
@@ -44,3 +75,22 @@ app.include_router(transports_router)
 @app.get("/health")
 async def health():
     return {"status": "healthy"}
+
+
+_deep_health_last = 0.0
+
+
+@app.get("/health/deep")
+async def deep_health():
+    global _deep_health_last
+    import time
+    now = time.monotonic()
+    if now - _deep_health_last < 1:
+        return JSONResponse({"status": "degraded"}, status_code=429)
+    _deep_health_last = now
+    try:
+        import asyncio
+        await asyncio.to_thread(lambda: __import__("supabase_client").supabase.table("profiles").select("id").limit(1).execute())
+        return {"status": "ok"}
+    except Exception:
+        return JSONResponse({"status": "degraded"}, status_code=503)

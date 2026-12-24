@@ -1,4 +1,5 @@
 from datetime import datetime, timezone
+import asyncio
 import logging
 import secrets
 import string
@@ -69,13 +70,13 @@ async def create_transport(body: CreateTransportBody = CreateTransportBody(), us
     alphabet = string.ascii_uppercase + string.digits
     for _ in range(8):
         code = f"OT-{today}-" + "".join(secrets.choice(alphabet) for _ in range(4))
-        duplicate = supabase.table("transports").select("id").eq("transport_code", code).execute()
+        duplicate = await asyncio.to_thread(lambda: supabase.table("transports").select("id").eq("transport_code", code).execute())
         if not duplicate.data:
             try:
-                created = supabase.table("transports").insert(
+                created = await asyncio.to_thread(lambda: supabase.table("transports").insert(
                     {"doctor_id": user["id"], "status": "pending", "transport_code": code,
                      "source_type": body.source}
-                ).execute()
+                ).execute())
             except Exception as exc:
                 if getattr(exc, "code", None) == "23505":
                     continue
@@ -87,44 +88,48 @@ async def create_transport(body: CreateTransportBody = CreateTransportBody(), us
 
 @router.post("/transports/{transport_id}/start")
 async def start_transport(transport_id: str, user: dict = Depends(require_doctor)):
-    require_doctor_for_transport(transport_id, user)
-    row = _transport(transport_id)
+    await require_doctor_for_transport(transport_id, user)
+    row = await asyncio.to_thread(_transport, transport_id)
+    if not row:
+        raise HTTPException(status_code=404, detail="transport not found")
     if not can_transition(row["status"], "active"):
         raise HTTPException(status_code=409, detail="illegal transport transition")
     if row.get("source_type", "blynk") == "simulated":
-        updated = _set_status(transport_id, {"status": "active", "system_active": True}, "pending")
+        updated = await asyncio.to_thread(_set_status, transport_id, {"status": "active", "system_active": True}, "pending")
         return {"transport": updated, "device_synced": True, "source_type": "simulated"}
-    secret_row = _secrets(transport_id)
+    secret_row = await asyncio.to_thread(_secrets, transport_id)
     token = (secret_row or {}).get("blynk_auth_token")
     if not token:
         raise HTTPException(status_code=422, detail="Blynk token is required")
 
-    active_rows = supabase.table("transports").select("id").eq("status", "active").execute().data or []
+    active_rows = (await asyncio.to_thread(lambda: supabase.table("transports").select("id").eq("status", "active").execute())).data or []
     for active in active_rows:
         if active["id"] == transport_id:
             continue
-        active_secret = _secrets(active["id"])
+        active_secret = await asyncio.to_thread(_secrets, active["id"])
         if (active_secret or {}).get("blynk_auth_token") == token:
             raise HTTPException(status_code=409, detail="another active transport uses this Blynk token")
 
-    updated = _set_status(transport_id, {"status": "active", "system_active": True}, "pending")
+    updated = await asyncio.to_thread(_set_status, transport_id, {"status": "active", "system_active": True}, "pending")
     synced = await _sync_system(secret_row, 1)
     return {"transport": updated, "device_synced": synced}
 
 
 async def _end_transport(transport_id: str, target: str, allowed_old: set[str]):
-    row = _transport(transport_id)
+    row = await asyncio.to_thread(_transport, transport_id)
+    if not row:
+        raise HTTPException(status_code=404, detail="transport not found")
     if row["status"] not in allowed_old or not can_transition(row["status"], target):
         raise HTTPException(status_code=409, detail="illegal transport transition")
-    secret_row = _secrets(transport_id) if row.get("source_type", "blynk") == "blynk" else None
-    updated = _set_status(transport_id, {
+    secret_row = await asyncio.to_thread(_secrets, transport_id) if row.get("source_type", "blynk") == "blynk" else None
+    updated = await asyncio.to_thread(_set_status, transport_id, {
         "status": target,
         "system_active": False,
         "ended_reason": target,
     }, row["status"])
     synced = True if row.get("source_type", "blynk") == "simulated" else await _sync_system(secret_row, 0)
     try:
-        _resolve_alerts(transport_id)
+        await asyncio.to_thread(_resolve_alerts, transport_id)
         alerts_resolved = True
     except Exception:
         logger.warning("Failed to resolve alerts for transport %s", transport_id)
@@ -134,11 +139,11 @@ async def _end_transport(transport_id: str, target: str, allowed_old: set[str]):
 
 @router.post("/transports/{transport_id}/complete")
 async def complete_transport(transport_id: str, user: dict = Depends(require_doctor)):
-    require_doctor_for_transport(transport_id, user)
+    await require_doctor_for_transport(transport_id, user)
     return await _end_transport(transport_id, "completed", {"active"})
 
 
 @router.post("/transports/{transport_id}/abort")
 async def abort_transport(transport_id: str, user: dict = Depends(require_doctor)):
-    require_doctor_for_transport(transport_id, user)
+    await require_doctor_for_transport(transport_id, user)
     return await _end_transport(transport_id, "aborted", {"pending", "active"})
