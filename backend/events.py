@@ -312,11 +312,21 @@ def _build_summary(transport: dict, readings: list[dict], events: list[dict], al
 async def transport_summary(transport_id: str, user: dict = Depends(get_current_user)):
     try:
         transport, _is_family = await asyncio.to_thread(_load_access, transport_id, user)
-        readings, events, alerts = await asyncio.gather(
-            asyncio.to_thread(_read_all, "sensor_readings", transport_id, "id,ts,temp,hum,ax,ay,az,tilt,lat,lng,ldr", ("ts", "id")),
-            asyncio.to_thread(_read_all, "transport_events", transport_id, "id,ts,type,payload", ("id",)),
-            asyncio.to_thread(_read_all, "alerts", transport_id, "id,ts,type,resolved", ("ts", "id")),
+        readings = await asyncio.to_thread(
+            _read_all, "sensor_readings", transport_id,
+            "id,ts,temp,hum,ax,ay,az,tilt,lat,lng,ldr", ("ts", "id"),
+        )
+        events = await asyncio.to_thread(
+            _read_all, "transport_events", transport_id, "id,ts,type,payload", ("id",),
+        )
+        alerts = await asyncio.to_thread(
+            _read_all, "alerts", transport_id, "id,ts,type,resolved", ("ts", "id"),
         )
         return _build_summary(transport, readings, events, alerts)
+    except HTTPException:
+        raise
     except httpx.TransportError:
+        raise HTTPException(status_code=503, detail="database temporarily unavailable") from None
+    except Exception as exc:
+        logger.warning("Transport summary read failed (%s)", type(exc).__name__)
         raise HTTPException(status_code=503, detail="database temporarily unavailable") from None

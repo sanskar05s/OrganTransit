@@ -12,17 +12,26 @@ const CARDS = [
   { key: 'lng', label: 'Longitude', unit: '°' },
 ]
 
-export function SensorCards({ reading, sensorHealth }) {
+const ALERT_SENSOR_KEYS = {
+  temperature: ['temp'],
+  acceleration: ['ax', 'ay', 'az'],
+  tiltAngle: ['tilt'],
+  boxStatus: ['ldr'],
+}
+
+export function SensorCards({ reading, sensorHealth, alerts = [] }) {
   return (
     <section className="sensor-panel">
       {CARDS.map((c) => {
         const health = sensorCardHealth(sensorHealth, c.key)
+        const hasAlert = alerts.some((alert) => (ALERT_SENSOR_KEYS[alert.type] || []).includes(c.key))
         return (
-          <div className="sensor-card" key={c.key}>
+          <div className={`sensor-card${hasAlert ? ' sensor-card-alert' : ''}`} key={c.key}>
             <span className="sensor-label">{c.label}</span>
             <span className="sensor-value">{health?.value ?? (reading ? reading[c.key] ?? '--' : '--')}</span>
             <span className="sensor-unit">{c.unit}</span>
             {health?.label && <small className="sensor-card-health">{health.label}</small>}
+            {hasAlert && <small className="sensor-card-alert-tag">Alert active</small>}
           </div>
         )
       })}

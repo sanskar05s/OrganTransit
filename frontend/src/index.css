@@ -188,6 +188,115 @@ button {
   font-size: 0.68rem;
   text-transform: uppercase;
 }
+.sensor-card-alert,
+.gauge-alert {
+  border-color: var(--red);
+  background-color: rgba(255, 61, 90, 0.12);
+}
+.sensor-card-alert-tag,
+.gauge-alert-tag {
+  align-self: flex-start;
+  margin-top: 5px;
+  color: var(--red);
+  font-size: 0.68rem;
+  font-weight: 700;
+}
+.sensor-gauges-panel {
+  margin: 0 28px 16px;
+  padding: 14px 18px 18px;
+}
+.sensor-gauges-panel h2 {
+  margin-bottom: 10px;
+  font-size: 0.92rem;
+}
+.sensor-gauges-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+  gap: 10px;
+}
+.gauge-card {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  flex-direction: column;
+  padding: 8px 10px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-card);
+}
+.arc-gauge {
+  width: min(100%, 170px);
+  overflow: visible;
+}
+.gauge-track {
+  fill: none;
+  stroke: var(--border);
+  stroke-width: 8;
+  stroke-linecap: round;
+}
+.gauge-safe-band {
+  fill: none;
+  stroke: var(--green);
+  stroke-width: 8;
+  stroke-linecap: round;
+  opacity: 0.75;
+}
+.gauge-progress {
+  fill: none;
+  stroke-width: 4;
+  stroke-linecap: round;
+}
+.gauge-needle,
+.gauge-threshold {
+  stroke: var(--white);
+  stroke-width: 2;
+  stroke-linecap: round;
+}
+.gauge-threshold { stroke: var(--red); stroke-width: 3; }
+.gauge-hub { fill: var(--white); }
+.gauge-reading { fill: var(--white); font-size: 9px; font-weight: 700; }
+.gauge-label { font-size: 0.78rem; font-weight: 600; }
+.gauge-threshold-label { color: var(--text-muted); font-size: 0.66rem; }
+.alert-toast-stack {
+  position: fixed;
+  z-index: 3000;
+  top: 76px;
+  right: 18px;
+  display: flex;
+  width: min(380px, calc(100vw - 36px));
+  flex-direction: column;
+  gap: 8px;
+}
+.alert-toast {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--red);
+  border-radius: var(--radius-sm);
+  background: var(--bg-card);
+  box-shadow: 0 8px 26px rgba(0, 0, 0, 0.26);
+}
+.alert-toast p { margin-top: 4px; line-height: 1.4; overflow-wrap: anywhere; }
+.alert-toast button {
+  flex: 0 0 auto;
+  padding: 5px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  color: var(--white);
+  background: transparent;
+  cursor: pointer;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .sensor-card-alert,
+  .gauge-alert {
+    animation: alert-border-pulse 1.2s ease-in-out 2;
+  }
+  @keyframes alert-border-pulse {
+    50% { box-shadow: 0 0 0 3px rgba(255, 61, 90, 0.2); }
+  }
+}
 .sensor-health-panel {
   margin: 0 28px 20px;
   padding: 16px 20px;

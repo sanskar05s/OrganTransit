@@ -1,9 +1,14 @@
 import asyncio
+import logging
 import time
+from threading import Lock
 import httpx
 from fastapi import Depends, Header, HTTPException, status
 
 from supabase_client import supabase
+
+logger = logging.getLogger(__name__)
+_auth_lookup_lock = Lock()
 
 
 def _read_with_retry(operation):
@@ -23,6 +28,13 @@ def _profile_role(user_id: str) -> str:
     return profile.data[0]["role"] if profile.data else "patient_family"
 
 
+def _get_auth_user(token: str):
+    # The shared synchronous Supabase auth client uses one HTTP/2 pool. Keep
+    # concurrent dashboard requests from corrupting its shared stream state.
+    with _auth_lookup_lock:
+        return _read_with_retry(lambda: supabase.auth.get_user(token))
+
+
 async def get_current_user(authorization: str | None = Header(default=None)) -> dict:
     """
     Verifies the Supabase JWT the frontend sends (as `Authorization:
@@ -34,9 +46,15 @@ async def get_current_user(authorization: str | None = Header(default=None)) -> 
     token = authorization.removeprefix("Bearer ").strip()
 
     try:
-        user_resp = await asyncio.to_thread(supabase.auth.get_user, token)
-    except Exception:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="invalid or expired token")
+        user_resp = await asyncio.to_thread(_get_auth_user, token)
+    except Exception as exc:
+        if getattr(exc, "status_code", None) in {400, 401, 403}:
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="invalid or expired token") from None
+        logger.warning("Supabase auth lookup failed (%s)", type(exc).__name__)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="authentication service temporarily unavailable",
+        ) from None
 
     user = getattr(user_resp, "user", None)
     if not user:

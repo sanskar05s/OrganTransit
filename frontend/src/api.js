@@ -1,4 +1,7 @@
+import { supabase } from './supabaseClient'
+
 const API_BASE = import.meta.env.VITE_API_BASE
+let refreshSessionRequest = null
 
 async function errorMessage(res) {
   const body = await res.json().catch(() => ({}))
@@ -12,23 +15,53 @@ async function errorMessage(res) {
         : `request failed: ${res.status}`
 }
 
-async function authedFetch(path, session, options = {}) {
-  const res = await fetch(`${API_BASE}${path}`, {
+async function refreshAccessToken() {
+  if (!refreshSessionRequest) {
+    refreshSessionRequest = supabase.auth.refreshSession()
+      .then(({ data, error }) => {
+        if (error || !data.session?.access_token) throw new Error('session refresh failed')
+        return data.session.access_token
+      })
+      .finally(() => { refreshSessionRequest = null })
+  }
+  return refreshSessionRequest
+}
+
+async function currentAccessToken(session) {
+  if (session?.expires_at && session.expires_at <= Math.floor(Date.now() / 1000) + 60) {
+    return refreshAccessToken()
+  }
+  return session?.access_token || await refreshAccessToken()
+}
+
+async function authorizedFetch(path, session, options = {}) {
+  const send = (token) => fetch(`${API_BASE}${path}`, {
     ...options,
     headers: {
       'Content-Type': 'application/json',
-      Authorization: `Bearer ${session.access_token}`,
+      Authorization: `Bearer ${token}`,
       ...(options.headers || {}),
     },
   })
+  let res = await send(await currentAccessToken(session))
+  if (res.status === 401) {
+    try {
+      res = await send(await refreshAccessToken())
+    } catch {
+      throw new Error('Your session expired. Please log in again.')
+    }
+  }
+  return res
+}
+
+async function authedFetch(path, session, options = {}) {
+  const res = await authorizedFetch(path, session, options)
   if (!res.ok) throw new Error(await errorMessage(res))
   return res.json()
 }
 
 async function authedBlobFetch(path, session) {
-  const res = await fetch(`${API_BASE}${path}`, {
-    headers: { Authorization: `Bearer ${session.access_token}` },
-  })
+  const res = await authorizedFetch(path, session, { headers: {} })
   if (!res.ok) throw new Error(await errorMessage(res))
   const disposition = res.headers.get('Content-Disposition') || ''
   const filename = disposition.match(/filename="([A-Za-z0-9_-]+\.csv)"/)?.[1] || 'organ_data.csv'

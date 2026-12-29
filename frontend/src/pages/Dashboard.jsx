@@ -11,12 +11,10 @@ import { TransportMap } from '../components/TransportMap'
 import { FamilyJoinPanel, SharePanel } from '../components/FamilySharing'
 import { TransportSummary, TransportTimeline } from '../components/TransportAnalytics'
 import { SensorHealthPanel } from '../components/SensorHealth'
+import { SensorGauges } from '../components/SensorGauges'
+import { AlertToastStack } from '../components/AlertToastStack'
+import { TEMP_MODES } from '../constants/temperatureModes'
 
-const MODES = [
-  { value: 'cold', label: 'Cold Storage', range: '2\u00b0C \u2013 8\u00b0C', bounds: [2, 8] },
-  { value: 'perfusion', label: 'Perfusion', range: '20\u00b0C \u2013 37\u00b0C', bounds: [20, 37] },
-  { value: 'demo', label: 'Demo', range: '25\u00b0C \u2013 30\u00b0C', bounds: [25, 30] },
-]
 const CHART_POINTS = 20
 const ORGAN_TYPES = ['kidney', 'liver', 'heart', 'lung', 'pancreas', 'intestine', 'cornea', 'other']
 
@@ -83,6 +81,7 @@ export default function Dashboard() {
   const [transport, setTransport] = useState(null)
   const [readings, setReadings] = useState([]) // rolling window, oldest -> newest
   const [alerts, setAlerts] = useState([])
+  const [toastAlerts, setToastAlerts] = useState([])
   const [blynkToken, setBlynkToken] = useState('')
   const [savingSecrets, setSavingSecrets] = useState(false)
   const [tokenSaved, setTokenSaved] = useState(false)
@@ -100,6 +99,7 @@ export default function Dashboard() {
   const [loadingTransport, setLoadingTransport] = useState(true)
 
   const latestReading = readings[readings.length - 1] ?? null
+  const visibleAlerts = transport && ['pending', 'active'].includes(transport.status) ? alerts : []
 
   useEffect(() => {
     if (!role || !session) return
@@ -180,6 +180,7 @@ export default function Dashboard() {
   // to realtime updates so nothing in the browser has to poll anything.
   useEffect(() => {
     if (!transport) return
+    setToastAlerts([])
 
     supabase
       .from('sensor_readings')
@@ -201,7 +202,17 @@ export default function Dashboard() {
       .on(
         'postgres_changes',
         { event: '*', schema: 'public', table: 'alerts', filter: `transport_id=eq.${transport.id}` },
-        () => refreshAlerts(transport.id)
+        (payload) => {
+          if (payload.eventType === 'INSERT' && payload.new && payload.new.resolved === false && payload.new.id) {
+            setAlerts((current) => [payload.new, ...current.filter((item) => item.id !== payload.new.id)])
+            setToastAlerts((current) => [...current.filter((item) => item.id !== payload.new.id), payload.new].slice(-3))
+          } else {
+            refreshAlerts(transport.id)
+            if (payload.eventType === 'UPDATE' && payload.new?.resolved) {
+              setToastAlerts((current) => current.filter((item) => item.id !== payload.new.id))
+            }
+          }
+        }
       )
       .subscribe()
 
@@ -383,7 +394,8 @@ export default function Dashboard() {
         </div>
       </header>
 
-      <AlertBanner transportId={transport?.id} alerts={transport && ['pending', 'active'].includes(transport.status) ? alerts : []} />
+      <AlertBanner transportId={transport?.id} alerts={visibleAlerts} />
+      <AlertToastStack alerts={toastAlerts} onDismiss={(id) => setToastAlerts((current) => current.filter((item) => item.id !== id))} />
       {deviceWarning && <div className="device-warning" role="status">{deviceWarning}</div>}
       {transport?.device_online === false && <div className="device-warning" role="status">Device offline{transport.last_error ? `: ${transport.last_error}` : ''}</div>}
       {latestReading?.ts && <div className="reading-time">Last reading: {new Date(latestReading.ts).toLocaleString()}</div>}
@@ -458,7 +470,8 @@ export default function Dashboard() {
             <SharePanel transportId={transport.id} session={session} />
           )}
 
-          <SensorCards reading={latestReading} sensorHealth={transport.sensor_health} />
+          <SensorGauges reading={latestReading} sensorHealth={transport.sensor_health} tempMode={transport.temp_mode} alerts={visibleAlerts} />
+          <SensorCards reading={latestReading} sensorHealth={transport.sensor_health} alerts={visibleAlerts} />
           <SensorHealthPanel
             sensorHealth={transport.sensor_health}
             ended={transport.status === 'completed' || transport.status === 'aborted'}
@@ -493,7 +506,7 @@ export default function Dashboard() {
                 </>}
               </div>
               <div className="control-panel">
-                {MODES.map((m) => (
+                {TEMP_MODES.map((m) => (
                   <button
                     key={m.value}
                     onClick={() => changeMode(m.value)}
@@ -518,7 +531,7 @@ export default function Dashboard() {
                 <button onClick={() => endTransport('abort')} disabled={busy}>Abort</button>
               </div>
               <div className="control-panel">
-                {MODES.map((m) => (
+                {TEMP_MODES.map((m) => (
                   <button key={m.value} onClick={() => changeMode(m.value)} disabled={busy} style={{ opacity: transport.temp_mode === m.value ? 1 : 0.5 }}>
                     {m.label} ({m.range})
                   </button>
@@ -527,7 +540,7 @@ export default function Dashboard() {
             </>
           )}
 
-          <AIStatusPanel transportId={transport.id} />
+          <AIStatusPanel transportId={transport.id} active={transport.status === 'active'} />
           <AIChatWidget transportId={transport.id} />
         </>
       )}

@@ -18,6 +18,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/transports/{transport_id}/ai", tags=["ai"])
 _last_call: dict[tuple[str, str], float] = {}
 _status_cache: dict[str, tuple[float, tuple, dict]] = {}
+_status_lock = asyncio.Lock()
 _active_model_calls = 0
 _model_client = None
 RATE_LIMIT_SECONDS = 5
@@ -204,31 +205,40 @@ async def clear_chat(transport_id: str, user: dict = Depends(get_current_user)):
 
 
 async def _status_result(transport_id, user):
-    check_rate_limit(user["id"], "status")
-    context, cache_key = await asyncio.to_thread(_load_status_context, transport_id, user["id"])
-    cached = _status_cache.get(transport_id)
-    now = time.monotonic()
-    if cached and cached[0] > now and cached[1] == cache_key:
-        return cached[2]
-    raw = await generate(_system_instruction(user.get("role", "patient_family"),
-                        "Summarize the current transport condition, grounded only in context. "
-                        "Set level to safe, caution, or critical; use caution or critical when there are active alerts."),
-                        _context_text(context), schema=StatusOutput)
-    try:
-        candidate = raw.strip()
-        if candidate.startswith("```"):
-            candidate = candidate.removeprefix("```").removesuffix("```").strip()
-            if candidate.lower().startswith("json"):
-                candidate = candidate[4:].strip()
-        result = StatusOutput.model_validate_json(candidate)
-        output = {"level": result.level, "summary": result.summary,
-                  "generated_at": datetime.now(timezone.utc).isoformat()}
-    except (ValidationError, ValueError, TypeError) as exc:
-        logger.warning("AI status response validation failed (%s)", type(exc).__name__)
-        output = {"level": "caution", "summary": "Status could not be generated.",
-                  "generated_at": datetime.now(timezone.utc).isoformat()}
-    _status_cache[transport_id] = (now + 30, cache_key, output)
-    return output
+    async with _status_lock:
+        try:
+            context, cache_key = await asyncio.to_thread(_load_status_context, transport_id, user["id"])
+        except HTTPException:
+            raise
+        except Exception as exc:
+            logger.warning("AI status context read failed (%s)", type(exc).__name__)
+            raise HTTPException(status_code=503, detail="transport data temporarily unavailable") from None
+        cached = _status_cache.get(transport_id)
+        now = time.monotonic()
+        if cached and cached[0] > now and cached[1] == cache_key:
+            return cached[2]
+        if cached and cached[0] > now and now - _last_call.get((user["id"], "status"), 0) < RATE_LIMIT_SECONDS:
+            return cached[2]
+        check_rate_limit(user["id"], "status")
+        raw = await generate(_system_instruction(user.get("role", "patient_family"),
+                            "Summarize the current transport condition, grounded only in context. "
+                            "Set level to safe, caution, or critical; use caution or critical when there are active alerts."),
+                            _context_text(context), schema=StatusOutput)
+        try:
+            candidate = raw.strip()
+            if candidate.startswith("```"):
+                candidate = candidate.removeprefix("```").removesuffix("```").strip()
+                if candidate.lower().startswith("json"):
+                    candidate = candidate[4:].strip()
+            result = StatusOutput.model_validate_json(candidate)
+            output = {"level": result.level, "summary": result.summary,
+                      "generated_at": datetime.now(timezone.utc).isoformat()}
+        except (ValidationError, ValueError, TypeError) as exc:
+            logger.warning("AI status response validation failed (%s)", type(exc).__name__)
+            output = {"level": "caution", "summary": "Status could not be generated.",
+                      "generated_at": datetime.now(timezone.utc).isoformat()}
+        _status_cache[transport_id] = (now + 30, cache_key, output)
+        return output
 
 
 def _load_status_context(transport_id, user_id):

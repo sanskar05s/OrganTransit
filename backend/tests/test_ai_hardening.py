@@ -95,8 +95,12 @@ def test_provider_timeout_maps_to_503(monkeypatch):
 
 def test_rate_limit_is_per_route_and_user(monkeypatch):
     client, _db = make_client(monkeypatch)
+    monkeypatch.setattr(ai, "_status_cache", {})
+    monkeypatch.setattr(ai, "_last_call", {})
     monkeypatch.setattr(ai, "_get_model_client", lambda: FakeClient('{"level":"safe","summary":"ok"}'))
     assert client.get("/transports/t1/ai/status").status_code == 200
+    assert client.get("/transports/t1/ai/status").status_code == 200
+    monkeypatch.setattr(ai, "_status_cache", {})
     assert client.get("/transports/t1/ai/status").status_code == 429
 
 
