@@ -14,21 +14,7 @@ const MODES = [
   { value: 'perfusion', label: 'Perfusion', range: '20\u00b0C \u2013 37\u00b0C', bounds: [20, 37] },
   { value: 'demo', label: 'Demo', range: '25\u00b0C \u2013 30\u00b0C', bounds: [25, 30] },
 ]
-const MODE_BOUNDS = Object.fromEntries(MODES.map((m) => [m.value, m.bounds]))
 const CHART_POINTS = 20
-
-// Recomputed per row from the row's own values — same thresholds the
-// backend's evaluate_alerts() uses, so the CSV doesn't need to join
-// against the alerts table to label each reading.
-function rowAlertStatus(r, mode) {
-  const [low, high] = MODE_BOUNDS[mode] || MODE_BOUNDS.cold
-  if (r.temp != null && (r.temp < low || r.temp > high)) return 'ALERT'
-  const mag = Math.sqrt((r.ax || 0) ** 2 + (r.ay || 0) ** 2 + (r.az || 0) ** 2)
-  if (mag > 1.5) return 'ALERT'
-  if (r.tilt != null && r.tilt > 45) return 'ALERT'
-  if (r.ldr != null && r.ldr < 2000) return 'ALERT'
-  return 'OK'
-}
 
 function useTheme() {
   const [theme, setTheme] = useState(() => localStorage.getItem('theme') || 'dark')
@@ -50,6 +36,8 @@ export default function Dashboard() {
   const [tokenSaved, setTokenSaved] = useState(false)
   const [deviceWarning, setDeviceWarning] = useState('')
   const [actionError, setActionError] = useState('')
+  const [csvBusy, setCsvBusy] = useState(false)
+  const [csvNotice, setCsvNotice] = useState('')
   const [busy, setBusy] = useState(false)
   const [sourceChoice, setSourceChoice] = useState('blynk')
   const [loadingTransport, setLoadingTransport] = useState(true)
@@ -238,38 +226,27 @@ export default function Dashboard() {
   }
 
   async function downloadCsv() {
-    if (!transport) return
-    const { data, error } = await supabase
-      .from('sensor_readings')
-      .select('*')
-      .eq('transport_id', transport.id)
-      .order('ts', { ascending: true })
-    if (error || !data) return console.error(error)
-
-    const headers = [
-      'Timestamp', 'Temperature(C)', 'Humidity(%)', 'AccX(g)', 'AccY(g)', 'AccZ(g)',
-      'Angle(deg)', 'Latitude', 'Longitude', 'LDR', 'Alert',
-    ]
-    const rows = data.map((r) =>
-      [
-        new Date(r.ts).toISOString(),
-        r.temp, r.hum, r.ax, r.ay, r.az, r.tilt, r.lat, r.lng, r.ldr,
-        rowAlertStatus(r, transport.temp_mode),
-      ].join(',')
-    )
-    const csv = [headers.join(','), ...rows].join('\n')
-
-    const blob = new Blob([csv], { type: 'text/csv' })
-    const url = URL.createObjectURL(blob)
-    const now = new Date()
-    const pad = (n) => String(n).padStart(2, '0')
-    const a = document.createElement('a')
-    a.href = url
-    a.download = `organ_data_${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}_${pad(now.getHours())}-${pad(now.getMinutes())}.csv`
-    document.body.appendChild(a)
-    a.click()
-    document.body.removeChild(a)
-    URL.revokeObjectURL(url)
+    if (!transport || csvBusy) return
+    setCsvBusy(true)
+    setCsvNotice('')
+    setActionError('')
+    try {
+      const result = await api.exportCsv(transport.id, session)
+      const url = URL.createObjectURL(result.blob)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = result.filename
+      document.body.appendChild(a)
+      a.click()
+      document.body.removeChild(a)
+      window.setTimeout(() => URL.revokeObjectURL(url), 10000)
+      if (!result.hasData) setCsvNotice('No readings yet. The file contains the header row only.')
+      setActionError('')
+    } catch (e) {
+      setActionError(e.message || 'Could not export CSV.')
+    } finally {
+      setCsvBusy(false)
+    }
   }
 
   return (
@@ -283,7 +260,7 @@ export default function Dashboard() {
           <button onClick={toggleTheme} title="Toggle theme">
             {theme === 'dark' ? '\u2600\ufe0f' : '\ud83c\udf19'}
           </button>
-          {role === 'doctor' && transport && <button onClick={downloadCsv}>CSV</button>}
+          {role === 'doctor' && transport && <button onClick={downloadCsv} disabled={csvBusy}>{csvBusy ? 'Preparing CSV…' : 'CSV'}</button>}
           <button onClick={signOut}>Log out</button>
         </div>
       </header>
@@ -293,6 +270,7 @@ export default function Dashboard() {
       {transport?.device_online === false && <div className="device-warning" role="status">Device offline{transport.last_error ? `: ${transport.last_error}` : ''}</div>}
       {latestReading?.ts && <div className="reading-time">Last reading: {new Date(latestReading.ts).toLocaleString()}</div>}
       {actionError && <div className="action-error" role="alert">{actionError}</div>}
+      {csvNotice && <div className="device-warning" role="status">{csvNotice}</div>}
 
       {loadingTransport ? null : !transport ? (
         <div className="empty-state">

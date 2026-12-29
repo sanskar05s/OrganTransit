@@ -11,6 +11,7 @@ from config import settings
 from poller import poller_loop
 from ai import router as ai_router
 from control import router as control_router
+from export import router as export_router
 from transports import router as transports_router
 
 logging.getLogger("httpx").setLevel(logging.WARNING)
@@ -65,10 +66,12 @@ app.add_middleware(
     allow_origins=settings.allowed_origins,
     allow_methods=["GET", "POST", "DELETE"],
     allow_headers=["Authorization", "Content-Type"],
+    expose_headers=["Content-Disposition", "X-CSV-Has-Data"],
 )
 
 app.include_router(ai_router)
 app.include_router(control_router)
+app.include_router(export_router)
 app.include_router(transports_router)
 
 

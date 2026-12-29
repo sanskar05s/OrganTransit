@@ -1,5 +1,17 @@
 const API_BASE = import.meta.env.VITE_API_BASE
 
+async function errorMessage(res) {
+  const body = await res.json().catch(() => ({}))
+  const detail = body.detail
+  return typeof detail === 'string'
+    ? detail
+    : Array.isArray(detail)
+      ? detail.map((item) => (typeof item === 'string' ? item : item?.msg || item?.message)).filter(Boolean).join('; ')
+      : detail && typeof detail === 'object'
+        ? detail.message || detail.msg || `request failed: ${res.status}`
+        : `request failed: ${res.status}`
+}
+
 async function authedFetch(path, session, options = {}) {
   const res = await fetch(`${API_BASE}${path}`, {
     ...options,
@@ -9,19 +21,22 @@ async function authedFetch(path, session, options = {}) {
       ...(options.headers || {}),
     },
   })
-  if (!res.ok) {
-    const body = await res.json().catch(() => ({}))
-    const detail = body.detail
-    const message = typeof detail === 'string'
-      ? detail
-      : Array.isArray(detail)
-        ? detail.map((item) => (typeof item === 'string' ? item : item?.msg || item?.message)).filter(Boolean).join('; ')
-        : detail && typeof detail === 'object'
-          ? detail.message || detail.msg || `request failed: ${res.status}`
-          : `request failed: ${res.status}`
-    throw new Error(message)
-  }
+  if (!res.ok) throw new Error(await errorMessage(res))
   return res.json()
+}
+
+async function authedBlobFetch(path, session) {
+  const res = await fetch(`${API_BASE}${path}`, {
+    headers: { Authorization: `Bearer ${session.access_token}` },
+  })
+  if (!res.ok) throw new Error(await errorMessage(res))
+  const disposition = res.headers.get('Content-Disposition') || ''
+  const filename = disposition.match(/filename="([A-Za-z0-9_-]+\.csv)"/)?.[1] || 'organ_data.csv'
+  return {
+    blob: await res.blob(),
+    filename,
+    hasData: res.headers.get('X-CSV-Has-Data') === 'true',
+  }
 }
 
 export const api = {
@@ -48,6 +63,9 @@ export const api = {
 
   status: (transportId, session) =>
     authedFetch(`/transports/${transportId}/ai/status`, session),
+
+  exportCsv: (transportId, session) =>
+    authedBlobFetch(`/transports/${transportId}/export.csv`, session),
 
   clearChat: (transportId, session) =>
     authedFetch(`/transports/${transportId}/ai/chat`, session, { method: 'DELETE' }),
