@@ -35,6 +35,18 @@ def test_simulated_source_is_deterministic_and_has_scenarios():
     assert source.read(start + timedelta(seconds=80)).values["tilt"] == 55
 
 
+def test_simulated_source_sensor_fault_phases_are_opt_in():
+    start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    normal = sources.SimulatedSource("fault-test", "cold", start)
+    faults = sources.SimulatedSource("fault-test", "cold", start, faults=True)
+    assert normal.read(start + timedelta(seconds=83)).values["temp"] is not None
+    assert faults.read(start + timedelta(seconds=83)).values["temp"] is None
+    assert faults.read(start + timedelta(seconds=83)).values["hum"] is None
+    assert normal.read(start + timedelta(seconds=103)).values["lat"] != 0
+    gps_fault = faults.read(start + timedelta(seconds=103)).values
+    assert (gps_fault["lat"], gps_fault["lng"]) == (0.0, 0.0)
+
+
 def test_simulated_route_interpolates_at_a_plausible_speed():
     start = datetime(2026, 1, 1, tzinfo=timezone.utc)
     source = sources.SimulatedSource("route-test", "cold", start)
@@ -117,6 +129,79 @@ def test_worker_logs_alert_opened_and_resolved(monkeypatch):
         events.ALERT_OPENED, events.ALERT_RESOLVED,
     ]
     assert db.tables["transport_events"][0]["payload"] == {"alert_type": "temperature"}
+
+
+def test_sensor_health_persists_only_changes_and_logs_fault_recovery(monkeypatch):
+    db = FakeSupabase()
+    seed_transport(db, status="active", token="test-token")
+    monkeypatch.setattr(worker, "supabase", db)
+    monkeypatch.setattr(poller, "supabase", db)
+    monkeypatch.setattr(events, "supabase", db)
+
+    class Source:
+        def __init__(self, values): self.values = values
+        def read(self): return sources.ReadingResult(self.values, True)
+
+    values = {"temp": 5, "hum": 60, "ax": 0, "ay": 0, "az": 1,
+              "tilt": 4, "lat": 19.1, "lng": 72.8, "ldr": 3000}
+    monkeypatch.setattr(worker, "make_source", lambda *_: Source(values))
+    transport = db.tables["transports"][0]
+    windows = {}
+    for _ in range(4):
+        assert asyncio.run(worker.process_transport(transport, {}, windows)) is True
+    health_updates = [call for call in db.update_calls if "sensor_health" in call[2]]
+    assert len(health_updates) == 1
+    assert transport["sensor_health"]["temp_hum"]["state"] == "ok"
+
+    empty_values = {}
+    monkeypatch.setattr(worker, "make_source", lambda *_: Source(empty_values))
+    for _ in range(4):
+        assert asyncio.run(worker.process_transport(transport, {}, windows)) is True
+    health_updates = [call for call in db.update_calls if "sensor_health" in call[2]]
+    assert len(health_updates) == 2
+    fault_events = [row for row in db.tables["transport_events"] if row["type"] == events.SENSOR_FAULT]
+    assert {row["payload"]["sensor"] for row in fault_events} == {"temp_hum", "motion", "gps", "lid"}
+    assert db.tables["alerts"] == []
+
+    monkeypatch.setattr(worker, "make_source", lambda *_: Source(values))
+    for _ in range(4):
+        assert asyncio.run(worker.process_transport(transport, {}, windows)) is True
+    health_updates = [call for call in db.update_calls if "sensor_health" in call[2]]
+    assert len(health_updates) == 3
+    recovered = [row for row in db.tables["transport_events"] if row["type"] == events.SENSOR_RECOVERED]
+    assert {row["payload"]["sensor"] for row in recovered} == {"temp_hum", "motion", "gps", "lid"}
+
+
+def test_offline_read_does_not_write_sensor_health(monkeypatch):
+    db = FakeSupabase()
+    seed_transport(db, status="active", token="test-token")
+    monkeypatch.setattr(worker, "supabase", db)
+
+    class Offline:
+        def read(self): return sources.ReadingResult({}, False, "no data from device")
+
+    monkeypatch.setattr(worker, "make_source", lambda *_: Offline())
+    assert asyncio.run(worker.process_transport(db.tables["transports"][0], {}, {})) is False
+    assert not [call for call in db.update_calls if "sensor_health" in call[2]]
+
+
+def test_worker_passes_sensor_fault_flag_from_environment(monkeypatch):
+    db = FakeSupabase()
+    seed_transport(db, status="active", token="test-token")
+    monkeypatch.setattr(worker, "supabase", db)
+    monkeypatch.setenv("SIMULATE_SENSOR_FAULTS", "true")
+    received = []
+
+    class Offline:
+        def read(self): return sources.ReadingResult({}, False, "no data from device")
+
+    def make_source(_transport, _secrets, faults):
+        received.append(faults)
+        return Offline()
+
+    monkeypatch.setattr(worker, "make_source", make_source)
+    assert asyncio.run(worker.process_transport(db.tables["transports"][0], {}, {})) is False
+    assert received == [True]
 
 
 def test_worker_continues_after_transport_error(monkeypatch):

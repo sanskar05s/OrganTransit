@@ -42,8 +42,9 @@ class SimulatedSource:
         (19.4000, 72.8458), (19.4120, 72.8442), (19.4240, 72.8425),
     )
 
-    def __init__(self, seed: str, mode: str, started_at):
+    def __init__(self, seed: str, mode: str, started_at, faults: bool = False):
         self.seed, self.mode, self.started_at = str(seed), mode, started_at
+        self.faults = faults
 
     def read(self, now=None) -> ReadingResult:
         current = now or datetime.now(timezone.utc)
@@ -61,7 +62,7 @@ class SimulatedSource:
         noise = (int.from_bytes(digest[:4], "big") / 0xFFFFFFFF - 0.5) * 0.4
         low, high = {"cold": (2, 8), "perfusion": (20, 37), "demo": (25, 30)}.get(self.mode, (2, 8))
         temp = (low + high) / 2 + noise
-        phase = tick % 83
+        phase = tick % (123 if self.faults else 83)
         if phase >= 60 and phase < 70:
             temp = high + 2.0 + noise
         ax, ay, az, ldr, tilt = 0.02 + noise / 10, -0.01, 1.0, 3000, 4.0
@@ -71,6 +72,9 @@ class SimulatedSource:
             ldr = 800
         if 78 <= phase < 83:
             tilt = 55.0
+        hum = 55 + digest[4] % 16
+        if self.faults and 83 <= phase < 103:
+            temp = hum = None
         route_progress = tick / 120.0
         route_index = int(route_progress) % len(self.ROUTE)
         fraction = route_progress - int(route_progress)
@@ -78,13 +82,15 @@ class SimulatedSource:
         end_point = self.ROUTE[(route_index + 1) % len(self.ROUTE)]
         lat = start_point[0] + (end_point[0] - start_point[0]) * fraction
         lng = start_point[1] + (end_point[1] - start_point[1]) * fraction
-        values = {"temp": round(temp, 2), "hum": 55 + digest[4] % 16,
+        if self.faults and 103 <= phase < 123:
+            lat = lng = 0.0
+        values = {"temp": round(temp, 2) if temp is not None else None, "hum": hum,
                   "ax": round(ax, 2), "ay": ay, "az": az, "ldr": ldr,
                   "tilt": tilt, "lat": lat, "lng": lng}
         return ReadingResult(values, True)
 
 
-def make_source(transport: dict, secrets: dict | None):
+def make_source(transport: dict, secrets: dict | None, faults: bool = False):
     if transport.get("source_type", "blynk") == "simulated":
-        return SimulatedSource(transport["id"], transport.get("temp_mode", "cold"), transport.get("started_at"))
+        return SimulatedSource(transport["id"], transport.get("temp_mode", "cold"), transport.get("started_at"), faults)
     return BlynkSource((secrets or {}).get("blynk_auth_token", ""), (secrets or {}).get("blynk_pin_map"))

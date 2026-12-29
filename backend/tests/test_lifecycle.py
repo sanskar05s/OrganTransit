@@ -73,6 +73,8 @@ class MutationQuery:
 
     def execute(self):
         rows = self.db.tables.setdefault(self.name, [])
+        if self.operation == "update":
+            self.db.update_calls.append((self.name, list(self.filters), dict(self.payload)))
         if self.name == "alerts" and self.operation == "update" and self.db.fail_alert_update:
             raise RuntimeError("simulated alert write failure")
         if self.name == "transports" and self.operation == "update" and self.db.cas_conflict_status:
@@ -124,6 +126,7 @@ class DuplicateKeyError(Exception):
 class FakeSupabase:
     def __init__(self):
         self.tables = {"transports": [], "transport_secrets": [], "alerts": [], "transport_events": []}
+        self.update_calls = []
         self.fail_alert_update = False
         self.cas_conflict_status = None
         self.trigger_error = None

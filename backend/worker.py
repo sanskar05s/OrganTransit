@@ -5,14 +5,68 @@ import os
 import socket
 import time
 import uuid
+from datetime import datetime, timezone
 
 from poller import READING_KEYS, evaluate_alerts
-from events import DEVICE_OFFLINE, DEVICE_ONLINE, log_event
+from events import DEVICE_OFFLINE, DEVICE_ONLINE, SENSOR_FAULT, SENSOR_RECOVERED, log_event
+from sensor_health import SENSOR_GROUP_FIELDS, evaluate_health
 from sources import make_source
 from supabase_client import supabase
 
 logger = logging.getLogger(__name__)
 FAILURE_THRESHOLD = 3
+
+
+def _seed_reading_window(transport_id: str) -> list[dict]:
+    result = (supabase.table("sensor_readings")
+              .select(",".join(READING_KEYS))
+              .eq("transport_id", transport_id)
+              .order("ts", desc=True).limit(2).execute())
+    return list(reversed(result.data or []))
+
+
+def _update_sensor_health(transport: dict, values: dict, reading_windows: dict) -> None:
+    transport_id = transport["id"]
+    if transport_id not in reading_windows:
+        reading_windows[transport_id] = _seed_reading_window(transport_id)
+    window = reading_windows[transport_id]
+    window.append({key: values.get(key) for key in READING_KEYS})
+    del window[:-3]
+
+    stored = transport.get("sensor_health") or {}
+    previous = {
+        sensor: (stored.get(sensor) or {}).get("state", "unknown")
+        if isinstance(stored.get(sensor), dict) else "unknown"
+        for sensor in SENSOR_GROUP_FIELDS
+    }
+    states = evaluate_health(window, previous)
+    if states == previous:
+        return
+
+    now = datetime.now(timezone.utc).isoformat()
+    health = {}
+    for sensor, state in states.items():
+        old_entry = stored.get(sensor) or {}
+        old_state = previous[sensor]
+        since = old_entry.get("since") if state == old_state else (now if state != "unknown" else None)
+        health[sensor] = {"state": state, "since": since}
+    try:
+        (supabase.table("transports").update({"sensor_health": health})
+         .eq("id", transport_id).execute())
+    except Exception as exc:
+        if "terminal transport" in str(exc).lower():
+            return
+        raise
+    transport["sensor_health"] = health
+
+    for sensor, state in states.items():
+        old_state = previous[sensor]
+        if state in {"stale", "fault"} and state != old_state:
+            log_event(transport_id, SENSOR_FAULT, payload={
+                "sensor": sensor, "state": state, "previous": old_state,
+            })
+        elif state == "ok" and old_state in {"stale", "fault"}:
+            log_event(transport_id, SENSOR_RECOVERED, payload={"sensor": sensor})
 
 
 def _set_device_state(transport_id: str, online: bool, error: str | None):
@@ -28,13 +82,19 @@ def _set_device_state(transport_id: str, online: bool, error: str | None):
         log_event(transport_id, DEVICE_ONLINE if online else DEVICE_OFFLINE)
 
 
-async def process_transport(transport: dict, failure_counts: dict | None = None):
+async def process_transport(
+    transport: dict,
+    failure_counts: dict | None = None,
+    reading_windows: dict | None = None,
+):
     failure_counts = failure_counts if failure_counts is not None else {}
+    reading_windows = reading_windows if reading_windows is not None else {}
     transport_id = transport["id"]
     secrets_result = (supabase.table("transport_secrets").select("blynk_auth_token, blynk_pin_map")
                       .eq("transport_id", transport_id).execute())
     secret_row = secrets_result.data[0] if secrets_result.data else None
-    source = make_source(transport, secret_row)
+    simulate_faults = os.getenv("SIMULATE_SENSOR_FAULTS", "").strip().lower() == "true"
+    source = make_source(transport, secret_row, simulate_faults)
     result = await source.read() if hasattr(source.read, "__call__") and asyncio.iscoroutinefunction(source.read) else source.read()
     if not result.ok:
         count = failure_counts.get(transport_id, 0) + 1
@@ -58,15 +118,25 @@ async def process_transport(transport: dict, failure_counts: dict | None = None)
         if "terminal transport" in str(exc).lower():
             return False
         raise
+    _update_sensor_health(transport, values, reading_windows)
     await evaluate_alerts(transport_id, transport.get("temp_mode", "cold"), values)
     _set_device_state(transport_id, True, None)
     return True
 
 
-async def process_transports(transports: list[dict], failure_counts: dict | None = None):
+async def process_transports(
+    transports: list[dict],
+    failure_counts: dict | None = None,
+    reading_windows: dict | None = None,
+):
+    share_window = reading_windows is not None
+    reading_windows = reading_windows if reading_windows is not None else {}
     for transport in transports:
         try:
-            await process_transport(transport, failure_counts)
+            if share_window:
+                await process_transport(transport, failure_counts, reading_windows)
+            else:
+                await process_transport(transport, failure_counts)
         except Exception as exc:
             logger.warning("Worker transport %s failed (%s)", transport.get("id", "unknown"), type(exc).__name__)
 
@@ -86,12 +156,13 @@ def acquire_lease(holder: str) -> bool:
 async def worker_loop():
     holder = f"{socket.gethostname()}-{os.getpid()}-{uuid.uuid4().hex[:8]}"
     failure_counts = {}
+    reading_windows = {}
     while True:
         try:
             if acquire_lease(holder):
                 rows = (supabase.table("transports").select("*").eq("status", "active")
                         .eq("system_active", True).execute())
-                await process_transports(rows.data or [], failure_counts)
+                await process_transports(rows.data or [], failure_counts, reading_windows)
         except Exception as exc:
             logger.warning("Worker iteration failed (%s)", type(exc).__name__)
         await asyncio.sleep(3)

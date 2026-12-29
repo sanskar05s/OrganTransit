@@ -10,6 +10,7 @@ import { SensorChart } from '../components/SensorChart'
 import { TransportMap } from '../components/TransportMap'
 import { FamilyJoinPanel, SharePanel } from '../components/FamilySharing'
 import { TransportSummary, TransportTimeline } from '../components/TransportAnalytics'
+import { SensorHealthPanel } from '../components/SensorHealth'
 
 const MODES = [
   { value: 'cold', label: 'Cold Storage', range: '2\u00b0C \u2013 8\u00b0C', bounds: [2, 8] },
@@ -457,7 +458,11 @@ export default function Dashboard() {
             <SharePanel transportId={transport.id} session={session} />
           )}
 
-          <SensorCards reading={latestReading} />
+          <SensorCards reading={latestReading} sensorHealth={transport.sensor_health} />
+          <SensorHealthPanel
+            sensorHealth={transport.sensor_health}
+            ended={transport.status === 'completed' || transport.status === 'aborted'}
+          />
 
           <div className="main-grid">
             <SensorChart readings={readings} />

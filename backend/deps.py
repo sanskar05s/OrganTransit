@@ -1,7 +1,26 @@
 import asyncio
+import time
+import httpx
 from fastapi import Depends, Header, HTTPException, status
 
 from supabase_client import supabase
+
+
+def _read_with_retry(operation):
+    """Retry an idempotent Supabase read after a dropped connection."""
+    for attempt in range(3):
+        try:
+            return operation()
+        except httpx.TransportError:
+            if attempt == 2:
+                raise
+            time.sleep(0.1 * (attempt + 1))
+
+
+def _profile_role(user_id: str) -> str:
+    profile = _read_with_retry(lambda: supabase.table("profiles").select("role")
+                               .eq("id", user_id).execute())
+    return profile.data[0]["role"] if profile.data else "patient_family"
 
 
 async def get_current_user(authorization: str | None = Header(default=None)) -> dict:
@@ -23,10 +42,13 @@ async def get_current_user(authorization: str | None = Header(default=None)) -> 
     if not user:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="invalid or expired token")
 
-    profile = await asyncio.to_thread(
-        lambda: supabase.table("profiles").select("role").eq("id", user.id).execute()
-    )
-    role = profile.data[0]["role"] if profile.data else "patient_family"
+    try:
+        role = await asyncio.to_thread(_profile_role, user.id)
+    except httpx.TransportError:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="profile service temporarily unavailable",
+        ) from None
 
     email_confirmed = getattr(user, "email_confirmed_at", None) or getattr(user, "confirmed_at", None)
     return {
@@ -52,9 +74,16 @@ async def require_doctor_for_transport(transport_id: str, user: dict) -> None:
     """
     if user.get("role") != "doctor":
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="doctor role required")
-    row = await asyncio.to_thread(
-        lambda: supabase.table("transports").select("doctor_id").eq("id", transport_id).execute()
-    )
+    try:
+        row = await asyncio.to_thread(
+            _read_with_retry,
+            lambda: supabase.table("transports").select("doctor_id").eq("id", transport_id).execute(),
+        )
+    except httpx.TransportError:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="database temporarily unavailable",
+        ) from None
     if not row.data:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="transport not found")
     if row.data[0]["doctor_id"] != user["id"]:

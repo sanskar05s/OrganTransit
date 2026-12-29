@@ -181,6 +181,57 @@ button {
   font-size: 0.7rem;
   color: var(--text-muted);
 }
+.sensor-card-health {
+  align-self: flex-start;
+  margin-top: 5px;
+  color: var(--red);
+  font-size: 0.68rem;
+  text-transform: uppercase;
+}
+.sensor-health-panel {
+  margin: 0 28px 20px;
+  padding: 16px 20px;
+}
+.sensor-health-panel .panel-header {
+  margin-bottom: 12px;
+}
+.sensor-health-panel h2 {
+  margin: 0;
+  font-size: 1rem;
+}
+.sensor-health-last-known,
+.sensor-health-since {
+  color: var(--text-muted);
+  font-size: 0.76rem;
+}
+.sensor-health-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 8px;
+}
+.sensor-health-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  color: var(--text-muted);
+  font-size: 0.82rem;
+}
+.sensor-health-chip {
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+  font-size: 0.7rem;
+  font-weight: 700;
+}
+.sensor-health-ok { color: var(--green); }
+.sensor-health-stale,
+.sensor-health-fault { color: var(--red); }
+.sensor-health-warning { margin: 12px 0 0; }
 
 .control-panel {
   margin: 0 28px 20px;

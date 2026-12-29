@@ -7,7 +7,7 @@ import math
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query
 
-from deps import get_current_user
+from deps import _read_with_retry, get_current_user
 from rules import ACCEL_MAX, LDR_OPEN, MODE_THRESHOLDS, TILT_MAX
 from supabase_client import supabase
 
@@ -44,14 +44,6 @@ FAMILY_EVENT_TYPES = frozenset({
 })
 
 
-def _read_with_retry(operation):
-    """Retry idempotent reads once if the Supabase HTTP connection drops."""
-    for attempt in range(2):
-        try:
-            return operation()
-        except httpx.TransportError:
-            if attempt == 1:
-                raise
 def log_event(transport_id: str, event_type: str, actor_id: str | None = None, payload: dict | None = None) -> None:
     """Best-effort append. Payloads and DB exception text are never logged."""
     try:
@@ -90,20 +82,23 @@ async def list_transport_events(
     before: int | None = Query(default=None, gt=0),
     user: dict = Depends(get_current_user),
 ):
-    _transport, is_family = await asyncio.to_thread(_load_access, transport_id, user)
+    try:
+        _transport, is_family = await asyncio.to_thread(_load_access, transport_id, user)
 
-    def read_page():
-        def query_once():
-            query = supabase.table("transport_events").select("id,transport_id,ts,type,actor_id,payload")
-            query = query.eq("transport_id", transport_id)
-            if is_family:
-                query = query.in_("type", list(FAMILY_EVENT_TYPES))
-            if before is not None:
-                query = query.lt("id", before)
-            return query.order("id", desc=True).limit(limit).execute()
-        return _read_with_retry(query_once).data or []
+        def read_page():
+            def query_once():
+                query = supabase.table("transport_events").select("id,transport_id,ts,type,actor_id,payload")
+                query = query.eq("transport_id", transport_id)
+                if is_family:
+                    query = query.in_("type", list(FAMILY_EVENT_TYPES))
+                if before is not None:
+                    query = query.lt("id", before)
+                return query.order("id", desc=True).limit(limit).execute()
+            return _read_with_retry(query_once).data or []
 
-    return {"events": await asyncio.to_thread(read_page)}
+        return {"events": await asyncio.to_thread(read_page)}
+    except httpx.TransportError:
+        raise HTTPException(status_code=503, detail="database temporarily unavailable") from None
 
 
 def _read_all(table: str, transport_id: str, columns: str, order_columns: tuple[str, ...]):
@@ -315,10 +310,13 @@ def _build_summary(transport: dict, readings: list[dict], events: list[dict], al
 
 @router.get("/{transport_id}/summary")
 async def transport_summary(transport_id: str, user: dict = Depends(get_current_user)):
-    transport, _is_family = await asyncio.to_thread(_load_access, transport_id, user)
-    readings, events, alerts = await asyncio.gather(
-        asyncio.to_thread(_read_all, "sensor_readings", transport_id, "id,ts,temp,hum,ax,ay,az,tilt,lat,lng,ldr", ("ts", "id")),
-        asyncio.to_thread(_read_all, "transport_events", transport_id, "id,ts,type,payload", ("id",)),
-        asyncio.to_thread(_read_all, "alerts", transport_id, "id,ts,type,resolved", ("ts", "id")),
-    )
-    return _build_summary(transport, readings, events, alerts)
+    try:
+        transport, _is_family = await asyncio.to_thread(_load_access, transport_id, user)
+        readings, events, alerts = await asyncio.gather(
+            asyncio.to_thread(_read_all, "sensor_readings", transport_id, "id,ts,temp,hum,ax,ay,az,tilt,lat,lng,ldr", ("ts", "id")),
+            asyncio.to_thread(_read_all, "transport_events", transport_id, "id,ts,type,payload", ("id",)),
+            asyncio.to_thread(_read_all, "alerts", transport_id, "id,ts,type,resolved", ("ts", "id")),
+        )
+        return _build_summary(transport, readings, events, alerts)
+    except httpx.TransportError:
+        raise HTTPException(status_code=503, detail="database temporarily unavailable") from None

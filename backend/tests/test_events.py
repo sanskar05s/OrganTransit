@@ -105,6 +105,39 @@ def test_read_with_retry_retries_one_remote_disconnect():
     assert len(calls) == 2
 
 
+def test_read_with_retry_allows_two_disconnects_before_success():
+    calls = []
+
+    def flaky_read():
+        calls.append(True)
+        if len(calls) < 3:
+            raise httpx.RemoteProtocolError("Server disconnected")
+        return "ok"
+
+    assert events._read_with_retry(flaky_read) == "ok"
+    assert len(calls) == 3
+
+
+def test_profile_lookup_retries_one_remote_disconnect(monkeypatch):
+    calls = []
+
+    class ProfileQuery:
+        def select(self, _columns): return self
+        def eq(self, _key, _value): return self
+        def execute(self):
+            calls.append(True)
+            if len(calls) == 1:
+                raise httpx.RemoteProtocolError("Server disconnected")
+            return SimpleNamespace(data=[{"role": "doctor"}])
+
+    class Db:
+        def table(self, _name): return ProfileQuery()
+
+    monkeypatch.setattr(deps, "supabase", Db())
+    assert deps._profile_role("doctor-id") == "doctor"
+    assert len(calls) == 2
+
+
 def test_events_are_paginated_and_family_gets_only_subset(monkeypatch):
     all_events = [
         {"id": idx, "transport_id": "t1", "type": "details_updated" if idx % 2 else "alert_opened", "payload": {}}

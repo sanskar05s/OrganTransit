@@ -6,10 +6,11 @@ import secrets
 import string
 import time
 
+import httpx
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field, field_validator
 
-from deps import get_current_user, require_doctor_for_transport
+from deps import _read_with_retry, get_current_user, require_doctor_for_transport
 from events import SHARE_CODE_CREATED, SHARE_CODE_REVOKED, VIEWER_JOINED, VIEWER_REMOVED, log_event
 from supabase_client import supabase
 
@@ -57,9 +58,13 @@ async def _owned_transport(transport_id: str, user: dict):
         if exc.status_code in {403, 404}:
             raise HTTPException(status_code=404, detail="transport not found") from None
         raise
-    result = await asyncio.to_thread(
-        lambda: supabase.table("transports").select("*").eq("id", transport_id).execute()
-    )
+    try:
+        result = await asyncio.to_thread(
+            _read_with_retry,
+            lambda: supabase.table("transports").select("*").eq("id", transport_id).execute(),
+        )
+    except httpx.TransportError:
+        raise HTTPException(status_code=503, detail="database temporarily unavailable") from None
     if not result.data:
         raise HTTPException(status_code=404, detail="transport not found")
     return result.data[0]
@@ -116,7 +121,7 @@ async def join_transport(body: JoinBody, user: dict = Depends(get_current_user))
 
 
 def _mine(user: dict):
-    columns = "id,transport_code,status,source_type,created_at,organ_type,origin_name,destination_name,case_ref,notes"
+    columns = "id,transport_code,status,source_type,created_at,organ_type,origin_name,destination_name,case_ref,notes,sensor_health"
     if user.get("role") == "doctor":
         result = supabase.table("transports").select(columns).eq("doctor_id", user["id"]).order("created_at", desc=True).execute()
         return result.data or []
@@ -173,11 +178,15 @@ def _code_status(row: dict, now: datetime):
 @router.get("/{transport_id}/share-codes")
 async def list_share_codes(transport_id: str, user: dict = Depends(get_current_user)):
     await _owned_transport(transport_id, user)
-    result = await asyncio.to_thread(
-        lambda: supabase.table("transport_share_codes")
-        .select("id,code,expires_at,max_uses,use_count,revoked_at,created_at")
-        .eq("transport_id", transport_id).order("created_at", desc=True).execute()
-    )
+    try:
+        result = await asyncio.to_thread(
+            _read_with_retry,
+            lambda: supabase.table("transport_share_codes")
+            .select("id,code,expires_at,max_uses,use_count,revoked_at,created_at")
+            .eq("transport_id", transport_id).order("created_at", desc=True).execute(),
+        )
+    except httpx.TransportError:
+        raise HTTPException(status_code=503, detail="database temporarily unavailable") from None
     now = datetime.now(timezone.utc)
     codes = [{**row, "status": _code_status(row, now)} for row in (result.data or [])]
     return {"codes": codes}
@@ -198,10 +207,18 @@ async def revoke_share_code(transport_id: str, share_code_id: str, user: dict = 
 
 
 def _viewers(transport_id: str):
-    viewers = supabase.table("transport_viewers").select("profile_id,joined_at").eq("transport_id", transport_id).execute()
+    try:
+        viewers = _read_with_retry(lambda: supabase.table("transport_viewers")
+                                   .select("profile_id,joined_at").eq("transport_id", transport_id).execute())
+    except httpx.TransportError:
+        raise HTTPException(status_code=503, detail="database temporarily unavailable") from None
     result = []
     for viewer in viewers.data or []:
-        profile = supabase.table("profiles").select("full_name").eq("id", viewer["profile_id"]).execute()
+        try:
+            profile = _read_with_retry(lambda: supabase.table("profiles").select("full_name")
+                                       .eq("id", viewer["profile_id"]).execute())
+        except httpx.TransportError:
+            raise HTTPException(status_code=503, detail="database temporarily unavailable") from None
         result.append({
             "profile_id": viewer["profile_id"],
             "full_name": profile.data[0].get("full_name") if profile.data else None,

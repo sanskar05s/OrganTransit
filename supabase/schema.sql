@@ -44,6 +44,7 @@ create table transports (
   system_active   boolean not null default false,
   source_type     text not null default 'blynk' check (source_type in ('blynk', 'simulated')),
   device_online   boolean,
+  sensor_health   jsonb,
   last_error      text,
   start_location  jsonb,
   end_location    jsonb,
