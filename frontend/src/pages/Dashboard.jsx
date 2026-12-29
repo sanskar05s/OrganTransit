@@ -8,6 +8,7 @@ import { AIChatWidget } from '../components/AIChatWidget'
 import { AIStatusPanel } from '../components/AIStatusPanel'
 import { SensorChart } from '../components/SensorChart'
 import { TransportMap } from '../components/TransportMap'
+import { FamilyJoinPanel, SharePanel } from '../components/FamilySharing'
 
 const MODES = [
   { value: 'cold', label: 'Cold Storage', range: '2\u00b0C \u2013 8\u00b0C', bounds: [2, 8] },
@@ -38,27 +39,52 @@ export default function Dashboard() {
   const [actionError, setActionError] = useState('')
   const [csvBusy, setCsvBusy] = useState(false)
   const [csvNotice, setCsvNotice] = useState('')
+  const [familyTransports, setFamilyTransports] = useState([])
+  const [showJoinPanel, setShowJoinPanel] = useState(false)
   const [busy, setBusy] = useState(false)
   const [sourceChoice, setSourceChoice] = useState('blynk')
   const [loadingTransport, setLoadingTransport] = useState(true)
 
   const latestReading = readings[readings.length - 1] ?? null
 
-  // Loads the most recent transport this user can see. RLS does the
-  // filtering — a doctor only ever gets their own rows back, a family
-  // account only gets ones they've been linked to.
   useEffect(() => {
-    supabase
-      .from('transports')
-      .select('*')
-      .order('created_at', { ascending: false })
-      .limit(1)
-      .then(({ data, error }) => {
-        if (error) console.error(error)
-        setTransport(data?.[0] ?? null)
-        setLoadingTransport(false)
-      })
-  }, [])
+    if (!role || !session) return
+    let active = true
+    setLoadingTransport(true)
+    if (role === 'doctor') {
+      supabase.from('transports').select('*').order('created_at', { ascending: false }).limit(1)
+        .then(({ data, error }) => {
+          if (!active) return
+          if (error) setActionError(error.message)
+          setTransport(data?.[0] ?? null)
+          setLoadingTransport(false)
+        })
+    } else {
+      api.myTransports(session)
+        .then(({ transports: rows }) => {
+          if (!active) return
+          const items = rows || []
+          setFamilyTransports(items)
+          setTransport(items.length === 1 ? items[0] : null)
+          setLoadingTransport(false)
+        })
+        .catch((error) => {
+          if (!active) return
+          setActionError(error.message)
+          setLoadingTransport(false)
+        })
+    }
+    return () => { active = false }
+  }, [role, session])
+
+  async function loadFamilyTransports(preferredId) {
+    const { transports: rows } = await api.myTransports(session)
+    const items = rows || []
+    setFamilyTransports(items)
+    const preferred = items.find((item) => item.id === preferredId)
+    setTransport(preferred || (items.length === 1 ? items[0] : null))
+    setShowJoinPanel(false)
+  }
 
   useEffect(() => {
     if (!transport?.id) return
@@ -71,6 +97,9 @@ export default function Dashboard() {
       }, (payload) => {
         if (payload.eventType === 'DELETE' || !payload.new?.id) return
         setTransport(payload.new)
+        if (role !== 'doctor') {
+          setFamilyTransports((items) => items.map((item) => item.id === payload.new.id ? payload.new : item))
+        }
       })
       .subscribe((status) => {
         if (status !== 'SUBSCRIBED' || refetched) return
@@ -84,7 +113,7 @@ export default function Dashboard() {
       active = false
       supabase.removeChannel(channel)
     }
-  }, [transport?.id])
+  }, [transport?.id, role])
 
   useEffect(() => {
     if (role !== 'doctor' || !transport?.id || transport.status !== 'pending') return
@@ -260,6 +289,16 @@ export default function Dashboard() {
           <button onClick={toggleTheme} title="Toggle theme">
             {theme === 'dark' ? '\u2600\ufe0f' : '\ud83c\udf19'}
           </button>
+          {role !== 'doctor' && familyTransports.length > 1 && (
+            <select aria-label="Select transport" value={transport?.id || ''}
+              onChange={(event) => setTransport(familyTransports.find((item) => item.id === event.target.value) || null)}>
+              <option value="">Select a transport</option>
+              {familyTransports.map((item) => (
+                <option key={item.id} value={item.id}>{item.transport_code || item.id.slice(0, 8)} · {item.status}</option>
+              ))}
+            </select>
+          )}
+          {role !== 'doctor' && transport && <button onClick={() => setShowJoinPanel((value) => !value)}>Join another transport</button>}
           {role === 'doctor' && transport && <button onClick={downloadCsv} disabled={csvBusy}>{csvBusy ? 'Preparing CSV…' : 'CSV'}</button>}
           <button onClick={signOut}>Log out</button>
         </div>
@@ -271,6 +310,9 @@ export default function Dashboard() {
       {latestReading?.ts && <div className="reading-time">Last reading: {new Date(latestReading.ts).toLocaleString()}</div>}
       {actionError && <div className="action-error" role="alert">{actionError}</div>}
       {csvNotice && <div className="device-warning" role="status">{csvNotice}</div>}
+      {role !== 'doctor' && showJoinPanel && transport && (
+        <FamilyJoinPanel session={session} onJoined={loadFamilyTransports} />
+      )}
 
       {loadingTransport ? null : !transport ? (
         <div className="empty-state">
@@ -288,7 +330,10 @@ export default function Dashboard() {
               </button>
             </>
           ) : (
-            <p>Ask your doctor for a share code to link this account to their transport.</p>
+            <>
+              <p>{familyTransports.length > 1 ? 'Select one of your linked transports above, or join another.' : 'Enter the share code your doctor gave you.'}</p>
+              <FamilyJoinPanel session={session} onJoined={loadFamilyTransports} />
+            </>
           )}
         </div>
       ) : (
@@ -314,6 +359,10 @@ export default function Dashboard() {
               </>}
             </div>
           ) : null}
+
+          {role === 'doctor' && ['pending', 'active'].includes(transport.status) && (
+            <SharePanel transportId={transport.id} session={session} />
+          )}
 
           <SensorCards reading={latestReading} />
 

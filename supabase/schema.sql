@@ -79,8 +79,16 @@ alter table transport_viewers enable row level security;
 create table transport_share_codes (
   code          text primary key,
   transport_id  uuid not null references transports (id) on delete cascade,
-  created_at    timestamptz not null default now()
+  created_at    timestamptz not null default now(),
+  id            uuid not null unique default gen_random_uuid(),
+  created_by    uuid references profiles (id) on delete set null,
+  expires_at    timestamptz not null default (now() + interval '24 hours'),
+  max_uses      integer not null default 2 constraint transport_share_codes_max_uses_check check (max_uses between 1 and 2),
+  use_count     integer not null default 0 constraint transport_share_codes_use_count_check check (use_count >= 0 and use_count <= max_uses),
+  revoked_at    timestamptz,
+  allowed_emails text[] not null default '{}' constraint transport_share_codes_allowed_email_count_check check (cardinality(allowed_emails) in (0, 2))
 );
+create index idx_transport_share_codes_transport on transport_share_codes (transport_id);
 alter table transport_share_codes enable row level security;
 
 -- Blynk token, pin map, ORS key. RLS enabled, ZERO policies for
@@ -312,7 +320,52 @@ begin
   on conflict do nothing;
 end;
 $$;
-grant execute on function join_transport(text) to authenticated;
+revoke execute on function join_transport(text) from public, anon, authenticated;
+
+create or replace function redeem_share_code(p_code text, p_profile uuid, p_email text)
+returns uuid
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_code transport_share_codes%rowtype;
+  v_status text;
+  v_viewer_count integer;
+  v_inserted integer;
+begin
+  select * into v_code
+  from transport_share_codes
+  where code = p_code
+    and revoked_at is null
+    and expires_at > now()
+    and use_count < max_uses
+    and lower(btrim(p_email)) = any(allowed_emails)
+  for update;
+  if not found then raise exception 'invalid code'; end if;
+
+  select status into v_status from transports where id = v_code.transport_id for update;
+  if not found or v_status in ('completed', 'aborted') then raise exception 'invalid code'; end if;
+  if exists (select 1 from transport_viewers where transport_id = v_code.transport_id and profile_id = p_profile) then
+    return v_code.transport_id;
+  end if;
+
+  select count(*) into v_viewer_count from transport_viewers where transport_id = v_code.transport_id;
+  if v_viewer_count >= 2 then raise exception 'invalid code'; end if;
+
+  insert into transport_viewers (transport_id, profile_id)
+  values (v_code.transport_id, p_profile) on conflict do nothing;
+  get diagnostics v_inserted = row_count;
+  if v_inserted = 1 then
+    update transport_share_codes set use_count = use_count + 1 where code = p_code;
+  end if;
+  return v_code.transport_id;
+exception when others then
+  raise exception 'invalid code';
+end;
+$$;
+revoke all on function redeem_share_code(text, uuid, text) from public, anon, authenticated;
+grant execute on function redeem_share_code(text, uuid, text) to service_role;
 
 -- ============================================================
 -- PART C — POLICIES (all tables now exist, order doesn't matter)
@@ -339,9 +392,12 @@ create policy "viewers_select_doctor" on transport_viewers for select
 create policy "viewers_select_self" on transport_viewers for select
   using (profile_id = auth.uid());
 
-create policy "share_codes_doctor_manage" on transport_share_codes for all
-  using (exists (select 1 from transports t where t.id = transport_share_codes.transport_id and t.doctor_id = auth.uid()))
-  with check (exists (select 1 from transports t where t.id = transport_share_codes.transport_id and t.doctor_id = auth.uid()));
+create policy "share_codes_select_doctor" on transport_share_codes for select
+  using (exists (select 1 from transports t where t.id = transport_share_codes.transport_id and t.doctor_id = auth.uid()));
+
+grant select, insert, update, delete on transport_share_codes to service_role;
+grant select, insert, delete on transport_viewers to service_role;
+grant select on profiles, transports to service_role;
 
 create policy "readings_select_doctor_own" on sensor_readings for select
   using (exists (select 1 from transports t where t.id = sensor_readings.transport_id and t.doctor_id = auth.uid()));

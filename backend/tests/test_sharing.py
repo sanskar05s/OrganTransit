@@ -1,0 +1,175 @@
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+import re
+
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+import deps
+import sharing
+from deps import get_current_user
+
+
+class Query:
+    def __init__(self, db, table):
+        self.db, self.table = db, table
+        self.filters = []
+        self.operation = "select"
+        self.payload = None
+        self.orders = []
+
+    def select(self, _columns): return self
+    def eq(self, key, value): self.filters.append((key, value)); return self
+    def in_(self, key, values): self.filters.append((key, set(values))); return self
+    def order(self, key, desc=False): self.orders.append((key, desc)); return self
+    def insert(self, payload): self.operation, self.payload = "insert", payload; return self
+    def update(self, payload): self.operation, self.payload = "update", payload; return self
+    def delete(self): self.operation = "delete"; return self
+    def is_(self, key, value): self.filters.append((key, None if value == "null" else value)); return self
+
+    def execute(self):
+        rows = self.db.tables.setdefault(self.table, [])
+        matched = [row for row in rows if all(
+            (row.get(key) in value if isinstance(value, set) else row.get(key) == value)
+            for key, value in self.filters
+        )]
+        if self.operation == "select":
+            for key, desc in reversed(self.orders):
+                matched.sort(key=lambda row: row.get(key) or "", reverse=desc)
+            return SimpleNamespace(data=[dict(row) for row in matched])
+        if self.operation == "insert":
+            row = {"id": f"code-{len(rows) + 1}", **self.payload}
+            rows.append(row)
+            return SimpleNamespace(data=[dict(row)])
+        if self.operation == "update":
+            for row in matched:
+                row.update(self.payload)
+            return SimpleNamespace(data=[dict(row) for row in matched])
+        if self.operation == "delete":
+            self.db.tables[self.table] = [row for row in rows if row not in matched]
+            return SimpleNamespace(data=[dict(row) for row in matched])
+
+
+class DB:
+    def __init__(self):
+        self.tables = {
+            "transports": [{"id": "t1", "doctor_id": "doctor-1", "status": "pending", "created_at": "2026-12-24T00:00:00+00:00", "transport_code": "OT-20261224-A1B2"}],
+            "transport_share_codes": [],
+            "transport_viewers": [],
+            "profiles": [{"id": "family-1", "full_name": "Family One", "email": "hidden@example.test"}],
+        }
+        self.rpc_data = "t1"
+        self.rpc_error = None
+        self.rpc_args = None
+
+    def table(self, name): return Query(self, name)
+    def rpc(self, name, args):
+        self.rpc_args = (name, args)
+        if self.rpc_error:
+            raise RuntimeError(self.rpc_error)
+        return SimpleNamespace(execute=lambda: SimpleNamespace(data=self.rpc_data))
+
+
+def client_for(monkeypatch, user=None):
+    db = DB()
+    monkeypatch.setattr(sharing, "supabase", db)
+    monkeypatch.setattr(deps, "supabase", db)
+    app = FastAPI()
+    app.include_router(sharing.router)
+    if user is not None:
+        app.dependency_overrides[get_current_user] = lambda: user
+    return TestClient(app), db
+
+
+def doctor(user_id="doctor-1"):
+    return {"id": user_id, "role": "doctor", "email_verified": True}
+
+
+def family(email="one@example.test", verified=True):
+    return {"id": "family-1", "role": "patient_family", "email": email, "email_verified": verified}
+
+
+def test_create_code_uses_two_verified_email_allowlist_and_24_hour_expiry(monkeypatch):
+    client, db = client_for(monkeypatch, doctor())
+    response = client.post("/transports/t1/share-codes", json={
+        "allowed_emails": [" One@Example.Test ", "two@example.test"],
+    })
+
+    assert response.status_code == 201
+    payload = response.json()
+    assert re.fullmatch(r"[ABCDEFGHJKMNPQRSTVWXYZ23456789]{8}", payload["code"])
+    assert payload["max_uses"] == 2
+    stored = db.tables["transport_share_codes"][0]
+    assert stored["allowed_emails"] == ["one@example.test", "two@example.test"]
+    expires = datetime.fromisoformat(stored["expires_at"])
+    assert timedelta(hours=23, minutes=59) < expires - datetime.now(timezone.utc) < timedelta(hours=24, minutes=1)
+
+
+def test_create_code_rejects_duplicate_emails_and_non_owner(monkeypatch):
+    client, _db = client_for(monkeypatch, doctor())
+    duplicate = client.post("/transports/t1/share-codes", json={"allowed_emails": ["same@example.test", "SAME@example.test"]})
+    assert duplicate.status_code == 422
+    other_doctor, _db = client_for(monkeypatch, doctor("doctor-2"))
+    assert other_doctor.post("/transports/t1/share-codes", json={"allowed_emails": ["a@example.test", "b@example.test"]}).status_code == 404
+
+
+def test_terminal_transport_rejects_share_code_creation(monkeypatch):
+    client, db = client_for(monkeypatch, doctor())
+    db.tables["transports"][0]["status"] = "completed"
+    response = client.post("/transports/t1/share-codes", json={"allowed_emails": ["a@example.test", "b@example.test"]})
+    assert response.status_code == 409
+
+
+def test_family_redeems_normalized_code_using_verified_account_email(monkeypatch):
+    client, db = client_for(monkeypatch, family(" One@Example.Test "))
+    response = client.post("/transports/join", json={"code": " ab cd1234 "})
+    assert response.status_code == 200
+    assert response.json() == {"transport_id": "t1"}
+    assert db.rpc_args == ("redeem_share_code", {"p_code": "ABCD1234", "p_profile": "family-1", "p_email": "one@example.test"})
+
+
+def test_join_is_family_only_and_invalid_redemptions_are_generic(monkeypatch):
+    doctor_client, _db = client_for(monkeypatch, doctor())
+    assert doctor_client.post("/transports/join", json={"code": "bad"}).status_code == 403
+
+    unverified, _db = client_for(monkeypatch, family(verified=False))
+    response = unverified.post("/transports/join", json={"code": "bad"})
+    assert response.status_code == 400
+    assert response.json()["detail"] == "Invalid or expired code"
+
+    invalid, db = client_for(monkeypatch, family())
+    db.rpc_error = "expired/revoked/not-allowlisted"
+    response = invalid.post("/transports/join", json={"code": "bad"})
+    assert response.status_code == 400
+    assert response.json()["detail"] == "Invalid or expired code"
+
+
+def test_join_rate_limit_is_five_per_minute(monkeypatch):
+    sharing._join_attempts.clear()
+    client, db = client_for(monkeypatch, family())
+    db.rpc_error = "invalid"
+    for _ in range(5):
+        assert client.post("/transports/join", json={"code": "bad"}).status_code == 400
+    assert client.post("/transports/join", json={"code": "bad"}).status_code == 429
+
+
+def test_viewer_list_does_not_return_email(monkeypatch):
+    db = DB()
+    db.tables["transport_viewers"].append({"transport_id": "t1", "profile_id": "family-1", "joined_at": "2026-12-24T00:00:00+00:00"})
+    monkeypatch.setattr(sharing, "supabase", db)
+    monkeypatch.setattr(deps, "supabase", db)
+    app = FastAPI()
+    app.include_router(sharing.router)
+    app.dependency_overrides[get_current_user] = lambda: doctor()
+    response = TestClient(app).get("/transports/t1/viewers")
+    assert response.status_code == 200
+    assert response.json()["viewers"] == [{"profile_id": "family-1", "full_name": "Family One", "joined_at": "2026-12-24T00:00:00+00:00"}]
+    assert "email" not in response.text
+
+
+def test_family_transport_list_is_link_scoped_and_manual_selector_data(monkeypatch):
+    client, db = client_for(monkeypatch, family())
+    db.tables["transport_viewers"].append({"transport_id": "t1", "profile_id": "family-1"})
+    response = client.get("/transports/mine")
+    assert response.status_code == 200
+    assert [row["id"] for row in response.json()["transports"]] == ["t1"]

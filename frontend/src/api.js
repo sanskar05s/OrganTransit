@@ -67,6 +67,28 @@ export const api = {
   exportCsv: (transportId, session) =>
     authedBlobFetch(`/transports/${transportId}/export.csv`, session),
 
+  myTransports: (session) => authedFetch('/transports/mine', session),
+
+  joinTransport: (session, code) =>
+    authedFetch('/transports/join', session, { method: 'POST', body: JSON.stringify({ code }) }),
+
+  createShareCode: (transportId, session, allowedEmails) =>
+    authedFetch(`/transports/${transportId}/share-codes`, session, {
+      method: 'POST', body: JSON.stringify({ allowed_emails: allowedEmails }),
+    }),
+
+  shareCodes: (transportId, session) =>
+    authedFetch(`/transports/${transportId}/share-codes`, session),
+
+  revokeShareCode: (transportId, session, shareCodeId) =>
+    authedFetch(`/transports/${transportId}/share-codes/${shareCodeId}`, session, { method: 'DELETE' }),
+
+  viewers: (transportId, session) =>
+    authedFetch(`/transports/${transportId}/viewers`, session),
+
+  removeViewer: (transportId, session, profileId) =>
+    authedFetch(`/transports/${transportId}/viewers/${profileId}`, session, { method: 'DELETE' }),
+
   clearChat: (transportId, session) =>
     authedFetch(`/transports/${transportId}/ai/chat`, session, { method: 'DELETE' }),
 

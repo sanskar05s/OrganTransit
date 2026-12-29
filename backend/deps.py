@@ -28,7 +28,13 @@ async def get_current_user(authorization: str | None = Header(default=None)) -> 
     )
     role = profile.data[0]["role"] if profile.data else "patient_family"
 
-    return {"id": user.id, "role": role}
+    email_confirmed = getattr(user, "email_confirmed_at", None) or getattr(user, "confirmed_at", None)
+    return {
+        "id": user.id,
+        "role": role,
+        "email": getattr(user, "email", None),
+        "email_verified": bool(email_confirmed),
+    }
 
 
 async def require_doctor(user: dict = Depends(get_current_user)) -> dict:
