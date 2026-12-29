@@ -23,11 +23,20 @@ function validPosition(reading) {
     && lng >= -180 && lng <= 180 && (lat !== 0 || lng !== 0)
 }
 
-export default function RouteMap({ route, reading, editable, onMapSelect }) {
+function validCoordinates(pair) {
+  const [lat, lng] = pair || []
+  return lat !== '' && lng !== '' && Number.isFinite(Number(lat)) && Number.isFinite(Number(lng))
+    && Number(lat) >= -90 && Number(lat) <= 90 && Number(lng) >= -180 && Number(lng) <= 180
+}
+
+export default function RouteMap({ route, reading, editable, draftOrigin, draftDestination, showDraft, onMapSelect }) {
   const geometry = Array.isArray(route?.geometry) ? route.geometry : []
   const position = validPosition(reading) ? [reading.lat, reading.lng] : null
   const destination = route ? [route.dest_lat, route.dest_lng] : null
-  const center = useMemo(() => position || geometry[0] || destination || DEFAULT_CENTER, [position, geometry, destination])
+  const draftOriginPoint = showDraft && validCoordinates(draftOrigin) ? draftOrigin.map(Number) : null
+  const draftDestinationPoint = showDraft && validCoordinates(draftDestination) ? draftDestination.map(Number) : null
+  const center = useMemo(() => position || geometry[0] || draftOriginPoint || draftDestinationPoint || destination || DEFAULT_CENTER,
+    [position, geometry, draftOriginPoint, draftDestinationPoint, destination])
 
   return (
     <section className="panel map-panel route-map-panel" aria-label="Transport route map">
@@ -38,6 +47,14 @@ export default function RouteMap({ route, reading, editable, onMapSelect }) {
         <TileLayer url={TILE_URL} attribution={ATTRIBUTION} />
         <MapClickHandler enabled={editable} onSelect={onMapSelect} />
         {geometry.length > 1 && <Polyline positions={geometry} pathOptions={{ color: '#00c3ff', weight: 4, opacity: 0.85 }} />}
+        {draftOriginPoint && draftDestinationPoint && <Polyline positions={[draftOriginPoint, draftDestinationPoint]}
+          pathOptions={{ color: '#f2b84b', weight: 3, dashArray: '6 8', opacity: 0.9 }} />}
+        {draftOriginPoint && <CircleMarker center={draftOriginPoint} radius={7} pathOptions={{ color: '#ffffff', weight: 2, fillColor: '#28c779', fillOpacity: 1 }}>
+          <Popup>Selected start</Popup>
+        </CircleMarker>}
+        {draftDestinationPoint && <CircleMarker center={draftDestinationPoint} radius={7} pathOptions={{ color: '#ffffff', weight: 2, fillColor: '#ff3d5a', fillOpacity: 1 }}>
+          <Popup>Selected destination</Popup>
+        </CircleMarker>}
         {position && <CircleMarker center={position} radius={8} pathOptions={{ color: '#ffffff', weight: 3, fillColor: '#00c3ff', fillOpacity: 1 }}>
           <Popup>Current position</Popup>
         </CircleMarker>}
@@ -50,7 +67,7 @@ export default function RouteMap({ route, reading, editable, onMapSelect }) {
           </CircleMarker>
         </>}
       </MapContainer>
-      {editable && <small className="route-map-hint">Click the map to set coordinates. While pending, the first click sets origin and the next sets destination.</small>}
+      {editable && <small className="route-map-hint">Click the map to set the point selected above. Green marks the start; red marks the destination.</small>}
     </section>
   )
 }

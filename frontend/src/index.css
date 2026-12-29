@@ -855,6 +855,28 @@ button {
 .route-eta-panel {
   margin: 0 28px 20px;
 }
+.route-locked {
+  padding: 0 18px 14px;
+  color: var(--text-muted);
+}
+.route-map-pickers {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 14px 18px 0;
+}
+.route-map-pickers button {
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-primary);
+  color: var(--white);
+  cursor: pointer;
+}
+.route-map-pickers button[aria-pressed='true'] {
+  border-color: var(--teal);
+  color: var(--teal);
+}
 .route-controls-panel .route-fields {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));

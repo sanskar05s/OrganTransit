@@ -120,6 +120,8 @@ export default function Dashboard() {
   const [route, setRoute] = useState(null)
   const [eta, setEta] = useState(null)
   const [routeDraft, setRouteDraft] = useState(emptyRouteDraft)
+  const [routeEditing, setRouteEditing] = useState(false)
+  const [routePointTarget, setRoutePointTarget] = useState('origin')
   const [routeBusy, setRouteBusy] = useState(false)
   const [routeError, setRouteError] = useState('')
 
@@ -253,6 +255,9 @@ export default function Dashboard() {
     let active = true
     setRoute(null)
     setEta(null)
+    setRouteDraft(emptyRouteDraft())
+    setRouteEditing(false)
+    setRoutePointTarget('origin')
     api.getRoute(transport.id, session)
       .then((result) => {
         if (!active) return
@@ -262,6 +267,7 @@ export default function Dashboard() {
           dest_lat: String(result.route.dest_lat), dest_lng: String(result.route.dest_lng),
           dest_name: result.route.dest_name || '',
         })
+        setRoutePointTarget('destination')
       })
       .catch(() => { if (active) setRoute(null) })
     return () => { active = false }
@@ -463,6 +469,8 @@ export default function Dashboard() {
         dest_lat: String(result.route.dest_lat), dest_lng: String(result.route.dest_lng),
         dest_name: result.route.dest_name || '',
       })
+      setRouteEditing(false)
+      setRoutePointTarget('destination')
       setActionError('')
     } catch (error) {
       setRouteError(error.message || 'Could not set route.')
@@ -472,13 +480,34 @@ export default function Dashboard() {
   }
 
   function selectRouteMapPoint([lat, lng]) {
+    const field = routePointTarget === 'origin' ? 'origin' : 'dest'
     setRouteDraft((current) => {
       const value = (number) => Number(number).toFixed(6)
-      if (transport.status === 'pending' && !current.origin_lat) {
+      if (field === 'origin') {
         return { ...current, origin_lat: value(lat), origin_lng: value(lng) }
       }
       return { ...current, dest_lat: value(lat), dest_lng: value(lng) }
     })
+    if (field === 'origin' && !routeDraft.dest_lat) setRoutePointTarget('destination')
+  }
+
+  function editRoute() {
+    if (!route) return
+    const currentLat = latestReading?.lat
+    const currentLng = latestReading?.lng
+    const hasCurrentGps = Number.isFinite(currentLat) && Number.isFinite(currentLng)
+      && currentLat >= -90 && currentLat <= 90 && currentLng >= -180 && currentLng <= 180
+      && (currentLat !== 0 || currentLng !== 0)
+    const activeOrigin = transport.status === 'active'
+      ? (hasCurrentGps ? [String(currentLat), String(currentLng)] : ['', ''])
+      : [String(route.origin_lat), String(route.origin_lng)]
+    setRouteDraft({
+      origin_lat: activeOrigin[0], origin_lng: activeOrigin[1],
+      dest_lat: String(route.dest_lat), dest_lng: String(route.dest_lng),
+      dest_name: route.dest_name || '',
+    })
+    setRoutePointTarget('destination')
+    setRouteEditing(true)
   }
 
   function rerouteFromHere() {
@@ -605,28 +634,41 @@ export default function Dashboard() {
 
           {role === 'doctor' && ['pending', 'active'].includes(transport.status) && (
             <section className="panel route-controls-panel" aria-label="Route setup">
-              <div className="panel-header"><h2>Destination and route</h2></div>
-              <div className="route-fields">
-                <label>Destination name
-                  <input value={routeDraft.dest_name} maxLength={120} onChange={(event) => setRouteDraft((current) => ({ ...current, dest_name: event.target.value }))} />
-                </label>
-                <label>Destination latitude
-                  <input type="number" step="any" min="-90" max="90" value={routeDraft.dest_lat} onChange={(event) => setRouteDraft((current) => ({ ...current, dest_lat: event.target.value }))} />
-                </label>
-                <label>Destination longitude
-                  <input type="number" step="any" min="-180" max="180" value={routeDraft.dest_lng} onChange={(event) => setRouteDraft((current) => ({ ...current, dest_lng: event.target.value }))} />
-                </label>
-                <label>Origin latitude (optional)
-                  <input type="number" step="any" min="-90" max="90" value={routeDraft.origin_lat} onChange={(event) => setRouteDraft((current) => ({ ...current, origin_lat: event.target.value }))} />
-                </label>
-                <label>Origin longitude (optional)
-                  <input type="number" step="any" min="-180" max="180" value={routeDraft.origin_lng} onChange={(event) => setRouteDraft((current) => ({ ...current, origin_lng: event.target.value }))} />
-                </label>
-                <button className="btn-primary" onClick={() => setTransportRoute()} disabled={routeBusy || !routeDraft.dest_lat || !routeDraft.dest_lng}>
-                  {routeBusy ? 'Setting route…' : 'Set route'}
-                </button>
-                {eta?.status === 'off_route' && <button onClick={rerouteFromHere} disabled={routeBusy}>Reroute from here</button>}
+              <div className="panel-header">
+                <h2>Destination and route</h2>
+                {route && !routeEditing && <button onClick={editRoute} disabled={routeBusy}>Edit route</button>}
               </div>
+              {route && !routeEditing ? (
+                <p className="route-locked">Route is set and locked. Choose <strong>Edit route</strong> to change its points.</p>
+              ) : (
+                <>
+                  <div className="route-map-pickers" aria-label="Choose a map point">
+                    <button type="button" aria-pressed={routePointTarget === 'origin'} onClick={() => setRoutePointTarget('origin')}>Select start on map</button>
+                    <button type="button" aria-pressed={routePointTarget === 'destination'} onClick={() => setRoutePointTarget('destination')}>Select destination on map</button>
+                  </div>
+                  <div className="route-fields">
+                    <label>Destination name
+                      <input value={routeDraft.dest_name} maxLength={120} onChange={(event) => setRouteDraft((current) => ({ ...current, dest_name: event.target.value }))} />
+                    </label>
+                    <label>Destination latitude
+                      <input type="number" step="any" min="-90" max="90" value={routeDraft.dest_lat} onChange={(event) => setRouteDraft((current) => ({ ...current, dest_lat: event.target.value }))} />
+                    </label>
+                    <label>Destination longitude
+                      <input type="number" step="any" min="-180" max="180" value={routeDraft.dest_lng} onChange={(event) => setRouteDraft((current) => ({ ...current, dest_lng: event.target.value }))} />
+                    </label>
+                    <label>Origin latitude (optional)
+                      <input type="number" step="any" min="-90" max="90" value={routeDraft.origin_lat} onChange={(event) => setRouteDraft((current) => ({ ...current, origin_lat: event.target.value }))} />
+                    </label>
+                    <label>Origin longitude (optional)
+                      <input type="number" step="any" min="-180" max="180" value={routeDraft.origin_lng} onChange={(event) => setRouteDraft((current) => ({ ...current, origin_lng: event.target.value }))} />
+                    </label>
+                    <button className="btn-primary" onClick={() => setTransportRoute()} disabled={routeBusy || !routeDraft.dest_lat || !routeDraft.dest_lng}>
+                      {routeBusy ? 'Setting route…' : 'Set route'}
+                    </button>
+                    {eta?.status === 'off_route' && <button onClick={rerouteFromHere} disabled={routeBusy}>Reroute from here</button>}
+                  </div>
+                </>
+              )}
               {routeError && <p className="route-error" role="alert">{routeError}</p>}
             </section>
           )}
@@ -635,7 +677,10 @@ export default function Dashboard() {
             <SensorChart readings={readings} />
             <Suspense fallback={<div className="panel map-panel">Loading map…</div>}>
               <RouteMap route={route} reading={latestReading}
-                editable={role === 'doctor' && ['pending', 'active'].includes(transport.status)}
+                editable={role === 'doctor' && ['pending', 'active'].includes(transport.status) && (!route || routeEditing)}
+                draftOrigin={[routeDraft.origin_lat, routeDraft.origin_lng]}
+                draftDestination={[routeDraft.dest_lat, routeDraft.dest_lng]}
+                showDraft={role === 'doctor' && ['pending', 'active'].includes(transport.status) && (!route || routeEditing)}
                 onMapSelect={selectRouteMapPoint} />
             </Suspense>
           </div>
