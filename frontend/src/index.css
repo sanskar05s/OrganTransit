@@ -851,6 +851,47 @@ button {
 .map-panel {
   min-height: 320px;
 }
+.route-controls-panel,
+.route-eta-panel {
+  margin: 0 28px 20px;
+}
+.route-controls-panel .route-fields {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  padding: 16px 18px;
+  align-items: end;
+}
+.route-fields label {
+  display: grid;
+  gap: 6px;
+  color: var(--text-muted);
+  font-size: 0.8rem;
+}
+.route-fields input {
+  width: 100%;
+  padding: 9px 11px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-primary);
+  color: var(--white);
+}
+.route-eta-panel p,
+.route-eta-panel small {
+  padding: 0 18px;
+}
+.route-eta-panel small {
+  padding-bottom: 14px;
+  color: var(--text-muted);
+}
+.route-error {
+  margin: 0 18px 14px;
+  color: #ff8b8b;
+}
+.route-map-hint {
+  padding: 8px 14px;
+  color: var(--text-muted);
+}
 .map-controls {
   display: flex;
   gap: 6px;
@@ -903,6 +944,9 @@ button {
   .summary-detail-grid {
     grid-template-columns: 1fr;
   }
+  .route-controls-panel .route-fields {
+    grid-template-columns: 1fr;
+  }
   .timeline-event {
     grid-template-columns: 24px minmax(0, 1fr);
   }
@@ -934,6 +978,7 @@ button {
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.06);
 }
 [data-theme='light'] .control-panel input,
+[data-theme='light'] .route-fields input,
 [data-theme='light'] .ai-chat-footer input,
 [data-theme='light'] .input-group input,
 [data-theme='light'] .share-code-form input,

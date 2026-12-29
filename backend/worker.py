@@ -86,6 +86,7 @@ async def process_transport(
     transport: dict,
     failure_counts: dict | None = None,
     reading_windows: dict | None = None,
+    route_cache: dict | None = None,
 ):
     failure_counts = failure_counts if failure_counts is not None else {}
     reading_windows = reading_windows if reading_windows is not None else {}
@@ -94,7 +95,20 @@ async def process_transport(
                       .eq("transport_id", transport_id).execute())
     secret_row = secrets_result.data[0] if secrets_result.data else None
     simulate_faults = os.getenv("SIMULATE_SENSOR_FAULTS", "").strip().lower() == "true"
-    source = make_source(transport, secret_row, simulate_faults)
+    route = None
+    if transport.get("source_type") == "simulated" and route_cache is not None:
+        route_rows = (supabase.table("transport_routes").select("geometry,fetched_at")
+                      .eq("transport_id", transport_id).execute())
+        if route_rows.data:
+            stored_route = route_rows.data[0]
+            cached_route = route_cache.get(transport_id)
+            if not cached_route or cached_route.get("fetched_at") != stored_route.get("fetched_at"):
+                route_cache[transport_id] = stored_route
+            route = route_cache.get(transport_id)
+        else:
+            route_cache.pop(transport_id, None)
+    source = (make_source(transport, secret_row, simulate_faults, route)
+              if route is not None else make_source(transport, secret_row, simulate_faults))
     result = await source.read() if hasattr(source.read, "__call__") and asyncio.iscoroutinefunction(source.read) else source.read()
     if not result.ok:
         count = failure_counts.get(transport_id, 0) + 1
@@ -128,15 +142,22 @@ async def process_transports(
     transports: list[dict],
     failure_counts: dict | None = None,
     reading_windows: dict | None = None,
+    route_cache: dict | None = None,
 ):
     share_window = reading_windows is not None
     reading_windows = reading_windows if reading_windows is not None else {}
     for transport in transports:
         try:
             if share_window:
-                await process_transport(transport, failure_counts, reading_windows)
+                if route_cache is None:
+                    await process_transport(transport, failure_counts, reading_windows)
+                else:
+                    await process_transport(transport, failure_counts, reading_windows, route_cache)
             else:
-                await process_transport(transport, failure_counts)
+                if route_cache is None:
+                    await process_transport(transport, failure_counts)
+                else:
+                    await process_transport(transport, failure_counts, route_cache=route_cache)
         except Exception as exc:
             logger.warning("Worker transport %s failed (%s)", transport.get("id", "unknown"), type(exc).__name__)
 
@@ -157,12 +178,13 @@ async def worker_loop():
     holder = f"{socket.gethostname()}-{os.getpid()}-{uuid.uuid4().hex[:8]}"
     failure_counts = {}
     reading_windows = {}
+    route_cache = {}
     while True:
         try:
             if acquire_lease(holder):
                 rows = (supabase.table("transports").select("*").eq("status", "active")
                         .eq("system_active", True).execute())
-                await process_transports(rows.data or [], failure_counts, reading_windows)
+                await process_transports(rows.data or [], failure_counts, reading_windows, route_cache)
         except Exception as exc:
             logger.warning("Worker iteration failed (%s)", type(exc).__name__)
         await asyncio.sleep(3)

@@ -5,6 +5,7 @@ import math
 
 from blynk import blynk_get_all
 from poller import resolve_pins
+from routing import point_along_polyline
 
 
 @dataclass
@@ -42,9 +43,10 @@ class SimulatedSource:
         (19.4000, 72.8458), (19.4120, 72.8442), (19.4240, 72.8425),
     )
 
-    def __init__(self, seed: str, mode: str, started_at, faults: bool = False):
+    def __init__(self, seed: str, mode: str, started_at, faults: bool = False, route: dict | None = None):
         self.seed, self.mode, self.started_at = str(seed), mode, started_at
         self.faults = faults
+        self.route = route
 
     def read(self, now=None) -> ReadingResult:
         current = now or datetime.now(timezone.utc)
@@ -75,13 +77,27 @@ class SimulatedSource:
         hum = 55 + digest[4] % 16
         if self.faults and 83 <= phase < 103:
             temp = hum = None
-        route_progress = tick / 120.0
-        route_index = int(route_progress) % len(self.ROUTE)
-        fraction = route_progress - int(route_progress)
-        start_point = self.ROUTE[route_index]
-        end_point = self.ROUTE[(route_index + 1) % len(self.ROUTE)]
-        lat = start_point[0] + (end_point[0] - start_point[0]) * fraction
-        lng = start_point[1] + (end_point[1] - start_point[1]) * fraction
+        route_geometry = (self.route or {}).get("geometry")
+        route_fetched_at = (self.route or {}).get("fetched_at")
+        route_start = None
+        if route_geometry and route_fetched_at:
+            try:
+                route_start = datetime.fromisoformat(str(route_fetched_at).replace("Z", "+00:00"))
+                if route_start.tzinfo is None:
+                    route_start = route_start.replace(tzinfo=timezone.utc)
+            except (TypeError, ValueError):
+                route_start = None
+        if route_start and len(route_geometry) >= 2:
+            elapsed = max(0.0, (current - route_start).total_seconds())
+            lat, lng = point_along_polyline(route_geometry, (40_000 / 3600) * elapsed)
+        else:
+            route_progress = tick / 120.0
+            route_index = int(route_progress) % len(self.ROUTE)
+            fraction = route_progress - int(route_progress)
+            start_point = self.ROUTE[route_index]
+            end_point = self.ROUTE[(route_index + 1) % len(self.ROUTE)]
+            lat = start_point[0] + (end_point[0] - start_point[0]) * fraction
+            lng = start_point[1] + (end_point[1] - start_point[1]) * fraction
         if self.faults and 103 <= phase < 123:
             lat = lng = 0.0
         values = {"temp": round(temp, 2) if temp is not None else None, "hum": hum,
@@ -90,7 +106,7 @@ class SimulatedSource:
         return ReadingResult(values, True)
 
 
-def make_source(transport: dict, secrets: dict | None, faults: bool = False):
+def make_source(transport: dict, secrets: dict | None, faults: bool = False, route: dict | None = None):
     if transport.get("source_type", "blynk") == "simulated":
-        return SimulatedSource(transport["id"], transport.get("temp_mode", "cold"), transport.get("started_at"), faults)
+        return SimulatedSource(transport["id"], transport.get("temp_mode", "cold"), transport.get("started_at"), faults, route)
     return BlynkSource((secrets or {}).get("blynk_auth_token", ""), (secrets or {}).get("blynk_pin_map"))

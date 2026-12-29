@@ -14,6 +14,7 @@ from control import router as control_router
 from export import router as export_router
 from events import router as events_router
 from sharing import router as sharing_router
+from route_api import router as route_router
 from transports import router as transports_router
 
 logging.getLogger("httpx").setLevel(logging.WARNING)
@@ -66,7 +67,7 @@ async def security_and_body_limit(request: Request, call_next):
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.allowed_origins,
-    allow_methods=["GET", "POST", "PATCH", "DELETE"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
     allow_headers=["Authorization", "Content-Type"],
     expose_headers=["Content-Disposition", "X-CSV-Has-Data"],
 )
@@ -76,6 +77,7 @@ app.include_router(control_router)
 app.include_router(export_router)
 app.include_router(events_router)
 app.include_router(sharing_router)
+app.include_router(route_router)
 app.include_router(transports_router)
 
 

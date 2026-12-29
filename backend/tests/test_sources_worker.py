@@ -57,6 +57,21 @@ def test_simulated_route_interpolates_at_a_plausible_speed():
     assert first["lng"] > midpoint["lng"] > next_point["lng"]
 
 
+def test_simulated_source_follows_stored_route_from_its_fetch_time():
+    start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    route = {
+        "geometry": [[19.0, 72.0], [19.0, 72.02]],
+        "fetched_at": start.isoformat(),
+    }
+    source = sources.SimulatedSource("route-test", "cold", start, route=route)
+    beginning = source.read(start).values
+    midpoint = source.read(start + timedelta(seconds=50)).values
+    destination = source.read(start + timedelta(seconds=200)).values
+    assert beginning["lng"] == pytest.approx(72.0)
+    assert 72.0 < midpoint["lng"] < 72.02
+    assert destination["lng"] == pytest.approx(72.02)
+
+
 def test_blynk_source_ok_and_no_data(monkeypatch):
     async def values(_token, _pins):
         return {"temp": 4.5, "hum": None}

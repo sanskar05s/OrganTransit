@@ -11,6 +11,7 @@ class Settings(BaseSettings):
     supabase_service_role_key: str
     gemini_api_key: str
     gemini_model: str = "gemini-3.8-flash"
+    ors_api_key: str | None = None
     allowed_origins: Annotated[list[str], NoDecode] = ["http://localhost:5173"]
     env: str = "dev"
     run_poller_in_api: bool = False

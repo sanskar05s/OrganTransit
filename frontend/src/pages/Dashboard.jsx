@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { lazy, Suspense, useEffect, useState } from 'react'
 import { useAuth } from '../context/AuthContext'
 import { supabase } from '../supabaseClient'
 import { api } from '../api'
@@ -7,7 +7,6 @@ import { AlertBanner } from '../components/AlertBanner'
 import { AIChatWidget } from '../components/AIChatWidget'
 import { AIStatusPanel } from '../components/AIStatusPanel'
 import { SensorChart } from '../components/SensorChart'
-import { TransportMap } from '../components/TransportMap'
 import { FamilyJoinPanel, SharePanel } from '../components/FamilySharing'
 import { TransportSummary, TransportTimeline } from '../components/TransportAnalytics'
 import { SensorHealthPanel } from '../components/SensorHealth'
@@ -15,12 +14,33 @@ import { SensorGauges } from '../components/SensorGauges'
 import { AlertToastStack } from '../components/AlertToastStack'
 import { TEMP_MODES } from '../constants/temperatureModes'
 
+const RouteMap = lazy(() => import('../components/RouteMap'))
+
 const CHART_POINTS = 20
 const ORGAN_TYPES = ['kidney', 'liver', 'heart', 'lung', 'pancreas', 'intestine', 'cornea', 'other']
 
 const emptyDetails = () => ({
   organ_type: '', origin_name: '', destination_name: '', case_ref: '', notes: '',
 })
+const emptyRouteDraft = () => ({ origin_lat: '', origin_lng: '', dest_lat: '', dest_lng: '', dest_name: '' })
+
+function RouteEtaPanel({ eta, route }) {
+  let message = 'Set a route to see an ETA.'
+  if (eta?.status === 'no_gps') message = 'Waiting for a valid GPS reading.'
+  if (eta?.status === 'off_route') message = `Off route by ${Math.round(eta.off_route_m)} m. ETA is paused until the route is set again.`
+  if (eta?.status === 'arrived') message = 'Arrived at destination.'
+  if (eta?.status === 'ok') {
+    const basis = eta.basis === 'recent_speed' ? 'based on current speed' : 'planned route average'
+    message = `${eta.remaining_km.toFixed(2)} km remaining · arrival around ${new Date(eta.eta_at).toLocaleTimeString()} · ${basis} · Estimate`
+  }
+  return (
+    <section className="panel route-eta-panel" aria-live="polite">
+      <div className="panel-header"><h2>Route and ETA</h2>{route?.source === 'demo' && <span className="status-badge">Demo route</span>}</div>
+      <p>{message}</p>
+      {eta?.status === 'ok' && <small>Speed used: {eta.speed_kmh_used} km/h · Updated {eta.updated_at ? new Date(eta.updated_at).toLocaleTimeString() : 'unknown'}</small>}
+    </section>
+  )
+}
 
 function TransportDetailsFields({ details, onChange, disabled = false }) {
   const set = (field) => (event) => onChange((current) => ({ ...current, [field]: event.target.value }))
@@ -97,6 +117,11 @@ export default function Dashboard() {
   const [detailsEditing, setDetailsEditing] = useState(false)
   const [detailsDraft, setDetailsDraft] = useState(emptyDetails)
   const [loadingTransport, setLoadingTransport] = useState(true)
+  const [route, setRoute] = useState(null)
+  const [eta, setEta] = useState(null)
+  const [routeDraft, setRouteDraft] = useState(emptyRouteDraft)
+  const [routeBusy, setRouteBusy] = useState(false)
+  const [routeError, setRouteError] = useState('')
 
   const latestReading = readings[readings.length - 1] ?? null
   const visibleAlerts = transport && ['pending', 'active'].includes(transport.status) ? alerts : []
@@ -218,6 +243,51 @@ export default function Dashboard() {
 
     return () => supabase.removeChannel(channel)
   }, [transport?.id])
+
+  useEffect(() => {
+    if (!transport?.id) {
+      setRoute(null)
+      setEta(null)
+      return undefined
+    }
+    let active = true
+    setRoute(null)
+    setEta(null)
+    api.getRoute(transport.id, session)
+      .then((result) => {
+        if (!active) return
+        setRoute(result.route)
+        setRouteDraft({
+          origin_lat: String(result.route.origin_lat), origin_lng: String(result.route.origin_lng),
+          dest_lat: String(result.route.dest_lat), dest_lng: String(result.route.dest_lng),
+          dest_name: result.route.dest_name || '',
+        })
+      })
+      .catch(() => { if (active) setRoute(null) })
+    return () => { active = false }
+  }, [transport?.id, session])
+
+  useEffect(() => {
+    if (!transport?.id) return undefined
+    let active = true
+    const loadEta = () => api.getEta(transport.id, session)
+      .then((result) => { if (active) { setEta(result); setRouteError('') } })
+      .catch((error) => { if (active) setRouteError(error.message || 'Could not load ETA.') })
+    if (document.visibilityState === 'visible') loadEta()
+    if (transport.status !== 'active') return () => { active = false }
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') loadEta()
+    }, 10000)
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') loadEta()
+    }
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    return () => {
+      active = false
+      window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+    }
+  }, [transport?.id, transport?.status, route?.fetched_at, session])
 
   function refreshAlerts(transportId) {
     supabase
@@ -368,6 +438,62 @@ export default function Dashboard() {
     }
   }
 
+  async function setTransportRoute(values = routeDraft) {
+    if (!transport || !values.dest_lat || !values.dest_lng) return
+    if ((values.origin_lat === '') !== (values.origin_lng === '')) {
+      setRouteError('Enter both origin coordinates, or leave both blank.')
+      return
+    }
+    setRouteBusy(true)
+    setRouteError('')
+    try {
+      const body = {
+        dest_lat: Number(values.dest_lat),
+        dest_lng: Number(values.dest_lng),
+        dest_name: values.dest_name.trim() || null,
+      }
+      if (values.origin_lat !== '' && values.origin_lng !== '') {
+        body.origin_lat = Number(values.origin_lat)
+        body.origin_lng = Number(values.origin_lng)
+      }
+      const result = await api.setRoute(transport.id, session, body)
+      setRoute(result.route)
+      setRouteDraft({
+        origin_lat: String(result.route.origin_lat), origin_lng: String(result.route.origin_lng),
+        dest_lat: String(result.route.dest_lat), dest_lng: String(result.route.dest_lng),
+        dest_name: result.route.dest_name || '',
+      })
+      setActionError('')
+    } catch (error) {
+      setRouteError(error.message || 'Could not set route.')
+    } finally {
+      setRouteBusy(false)
+    }
+  }
+
+  function selectRouteMapPoint([lat, lng]) {
+    setRouteDraft((current) => {
+      const value = (number) => Number(number).toFixed(6)
+      if (transport.status === 'pending' && !current.origin_lat) {
+        return { ...current, origin_lat: value(lat), origin_lng: value(lng) }
+      }
+      return { ...current, dest_lat: value(lat), dest_lng: value(lng) }
+    })
+  }
+
+  function rerouteFromHere() {
+    if (!route) return
+    const currentLat = latestReading?.lat
+    const currentLng = latestReading?.lng
+    const validGps = Number.isFinite(currentLat) && Number.isFinite(currentLng)
+      && currentLat >= -90 && currentLat <= 90 && currentLng >= -180 && currentLng <= 180
+      && (currentLat !== 0 || currentLng !== 0)
+    setTransportRoute({
+      origin_lat: validGps ? currentLat : '', origin_lng: validGps ? currentLng : '',
+      dest_lat: route.dest_lat, dest_lng: route.dest_lng, dest_name: route.dest_name || '',
+    })
+  }
+
   return (
     <div className="dashboard-screen">
       <header className="dashboard-header">
@@ -477,10 +603,43 @@ export default function Dashboard() {
             ended={transport.status === 'completed' || transport.status === 'aborted'}
           />
 
+          {role === 'doctor' && ['pending', 'active'].includes(transport.status) && (
+            <section className="panel route-controls-panel" aria-label="Route setup">
+              <div className="panel-header"><h2>Destination and route</h2></div>
+              <div className="route-fields">
+                <label>Destination name
+                  <input value={routeDraft.dest_name} maxLength={120} onChange={(event) => setRouteDraft((current) => ({ ...current, dest_name: event.target.value }))} />
+                </label>
+                <label>Destination latitude
+                  <input type="number" step="any" min="-90" max="90" value={routeDraft.dest_lat} onChange={(event) => setRouteDraft((current) => ({ ...current, dest_lat: event.target.value }))} />
+                </label>
+                <label>Destination longitude
+                  <input type="number" step="any" min="-180" max="180" value={routeDraft.dest_lng} onChange={(event) => setRouteDraft((current) => ({ ...current, dest_lng: event.target.value }))} />
+                </label>
+                <label>Origin latitude (optional)
+                  <input type="number" step="any" min="-90" max="90" value={routeDraft.origin_lat} onChange={(event) => setRouteDraft((current) => ({ ...current, origin_lat: event.target.value }))} />
+                </label>
+                <label>Origin longitude (optional)
+                  <input type="number" step="any" min="-180" max="180" value={routeDraft.origin_lng} onChange={(event) => setRouteDraft((current) => ({ ...current, origin_lng: event.target.value }))} />
+                </label>
+                <button className="btn-primary" onClick={() => setTransportRoute()} disabled={routeBusy || !routeDraft.dest_lat || !routeDraft.dest_lng}>
+                  {routeBusy ? 'Setting route…' : 'Set route'}
+                </button>
+                {eta?.status === 'off_route' && <button onClick={rerouteFromHere} disabled={routeBusy}>Reroute from here</button>}
+              </div>
+              {routeError && <p className="route-error" role="alert">{routeError}</p>}
+            </section>
+          )}
+
           <div className="main-grid">
             <SensorChart readings={readings} />
-            <TransportMap reading={latestReading} />
+            <Suspense fallback={<div className="panel map-panel">Loading map…</div>}>
+              <RouteMap route={route} reading={latestReading}
+                editable={role === 'doctor' && ['pending', 'active'].includes(transport.status)}
+                onMapSelect={selectRouteMapPoint} />
+            </Suspense>
           </div>
+          <RouteEtaPanel eta={eta} route={route} />
 
           <TransportTimeline transportId={transport.id} />
           {['active', 'completed', 'aborted'].includes(transport.status) && (

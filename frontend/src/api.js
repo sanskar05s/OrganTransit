@@ -90,6 +90,17 @@ export const api = {
   transportSummary: (transportId, session) =>
     authedFetch(`/transports/${transportId}/summary`, session),
 
+  setRoute: (transportId, session, route) =>
+    authedFetch(`/transports/${transportId}/route`, session, {
+      method: 'PUT', body: JSON.stringify(route),
+    }),
+
+  getRoute: (transportId, session) =>
+    authedFetch(`/transports/${transportId}/route`, session),
+
+  getEta: (transportId, session) =>
+    authedFetch(`/transports/${transportId}/eta`, session),
+
   startTransport: (transportId, session) =>
     authedFetch(`/transports/${transportId}/start`, session, { method: 'POST' }),
 

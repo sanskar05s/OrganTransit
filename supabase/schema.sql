@@ -134,6 +134,21 @@ create table sensor_readings (
 create index idx_sensor_readings_transport_ts on sensor_readings (transport_id, ts desc);
 alter table sensor_readings enable row level security;
 
+create table transport_routes (
+  transport_id  uuid primary key references transports (id) on delete cascade,
+  origin_lat    double precision not null,
+  origin_lng    double precision not null,
+  dest_lat      double precision not null,
+  dest_lng      double precision not null,
+  dest_name     text,
+  geometry      jsonb not null,
+  distance_m    double precision not null,
+  duration_s    double precision not null,
+  fetched_at    timestamptz not null default now(),
+  source        text not null default 'ors' check (source in ('ors', 'demo'))
+);
+alter table transport_routes enable row level security;
+
 create table alerts (
   id            bigint generated always as identity primary key,
   transport_id  uuid not null references transports (id) on delete cascade,
@@ -250,6 +265,29 @@ create trigger alerts_reject_terminal_transport_insert
 create trigger sensor_readings_reject_terminal_transport_insert
   before insert on sensor_readings
   for each row execute function reject_terminal_transport_child_insert();
+
+create or replace function reject_terminal_transport_route_write()
+returns trigger
+language plpgsql
+set search_path = public
+as $$
+declare
+  parent_status text;
+begin
+  select status into parent_status from public.transports where id = new.transport_id;
+  if parent_status is null then
+    raise exception 'transport not found';
+  end if;
+  if parent_status in ('completed', 'aborted') then
+    raise exception 'cannot change route for a terminal transport';
+  end if;
+  return new;
+end;
+$$;
+
+create trigger transport_routes_terminal_guard
+  before insert or update on transport_routes
+  for each row execute function reject_terminal_transport_route_write();
 
 create or replace function reject_transport_event_update()
 returns trigger
@@ -454,6 +492,8 @@ grant select, insert, update, delete on transport_share_codes to service_role;
 grant select, insert, delete on transport_viewers to service_role;
 grant select, insert on transport_events to service_role;
 grant select on transport_events to authenticated;
+grant select on transport_routes to authenticated;
+grant select, insert, update on transport_routes to service_role;
 grant select on profiles, transports to service_role;
 
 create policy "readings_select_doctor_own" on sensor_readings for select
@@ -491,6 +531,18 @@ create policy "transport_events_select_family" on transport_events for select
       where tv.transport_id = transport_events.transport_id and tv.profile_id = auth.uid()
     )
   );
+
+create policy "transport_routes_select_doctor" on transport_routes for select to authenticated
+  using (exists (
+    select 1 from transports t
+    where t.id = transport_routes.transport_id and t.doctor_id = auth.uid()
+  ));
+
+create policy "transport_routes_select_family" on transport_routes for select to authenticated
+  using (exists (
+    select 1 from transport_viewers tv
+    where tv.transport_id = transport_routes.transport_id and tv.profile_id = auth.uid()
+  ));
 -- No insert, update, or delete policies: event writes are backend-only.
 
 -- No insert policy: only service_role writes alerts.
