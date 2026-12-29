@@ -235,11 +235,15 @@ def test_device_sync_failure_is_returned(monkeypatch):
 
 def test_create_transport_code_and_family_forbidden(monkeypatch):
     client, db = setup_client(monkeypatch)
-    response = client.post("/transports")
+    response = client.post("/transports", json={
+        "organ_type": "kidney", "destination_name": "City Hospital",
+    })
     assert response.status_code == 201
     created = response.json()["transport"]
     assert re.fullmatch(r"OT-\d{8}-[A-Z0-9]{4}", created["transport_code"])
     assert created["status"] == "pending"
+    assert created["organ_type"] == "kidney"
+    assert created["destination_name"] == "City Hospital"
 
     family_client, _ = setup_client(monkeypatch, {"id": "family-1", "role": "patient_family"})
     assert family_client.post("/transports").status_code == 403
@@ -255,9 +259,86 @@ def test_create_retries_transport_code_collision(monkeypatch):
     })
     chars = iter("AAAABBBB")
     monkeypatch.setattr(transports.secrets, "choice", lambda _alphabet: next(chars))
-    response = client.post("/transports")
+    response = client.post("/transports", json={
+        "organ_type": "kidney", "destination_name": "City Hospital",
+    })
     assert response.status_code == 201
     assert response.json()["transport"]["transport_code"] == f"OT-{today}-BBBB"
+
+
+def test_create_transport_details_are_normalized_and_required(monkeypatch):
+    client, db = setup_client(monkeypatch)
+    response = client.post("/transports", json={
+        "organ_type": " Kidney ", "origin_name": "  North   Hospital ",
+        "destination_name": " South   Hospital ", "case_ref": " CASE-42 ", "notes": "  Keep   upright  ",
+    })
+    assert response.status_code == 201
+    row = response.json()["transport"]
+    assert row["organ_type"] == "kidney"
+    assert row["origin_name"] == "North Hospital"
+    assert row["destination_name"] == "South Hospital"
+    assert row["case_ref"] == "CASE-42"
+    assert row["notes"] == "Keep upright"
+
+    assert client.post("/transports", json={"organ_type": "liver"}).status_code == 422
+    assert client.post("/transports", json={"destination_name": "Hospital"}).status_code == 422
+    assert client.post("/transports", json={"organ_type": "brain", "destination_name": "Hospital"}).status_code == 422
+
+
+@pytest.mark.parametrize("field,value", [
+    ("origin_name", "x" * 121),
+    ("destination_name", "x" * 121),
+    ("case_ref", "x" * 61),
+    ("notes", "x" * 501),
+    ("notes", "bad\nvalue"),
+])
+def test_create_transport_rejects_long_or_control_character_details(monkeypatch, field, value):
+    client, _db = setup_client(monkeypatch)
+    response = client.post("/transports", json={
+        "organ_type": "heart", "destination_name": "Hospital", field: value,
+    })
+    assert response.status_code == 422
+
+
+@pytest.mark.parametrize("current_status", ["pending", "active"])
+def test_patch_transport_details_updates_only_sent_fields(monkeypatch, current_status):
+    client, db = setup_client(monkeypatch)
+    seed_transport(db, status=current_status)
+    db.tables["transports"][0].update({
+        "organ_type": "kidney", "origin_name": "North", "destination_name": "South",
+        "case_ref": "CASE-1", "notes": "Fragile",
+    })
+    response = client.patch("/transports/transport-1/details", json={"destination_name": "  Central  Hospital "})
+    assert response.status_code == 200
+    row = response.json()["transport"]
+    assert row["destination_name"] == "Central Hospital"
+    assert row["organ_type"] == "kidney"
+    assert row["origin_name"] == "North"
+    assert row["case_ref"] == "CASE-1"
+    assert row["notes"] == "Fragile"
+
+
+def test_patch_transport_details_rejects_terminal_and_non_owner(monkeypatch):
+    client, db = setup_client(monkeypatch)
+    seed_transport(db, status="completed")
+    assert client.patch("/transports/transport-1/details", json={"notes": "updated"}).status_code == 409
+
+    other_doctor, db = setup_client(monkeypatch, {"id": "doctor-2", "role": "doctor"})
+    seed_transport(db, owner="doctor-1")
+    assert other_doctor.patch("/transports/transport-1/details", json={"notes": "updated"}).status_code == 404
+
+
+@pytest.mark.parametrize("field,value", [
+    ("organ_type", "brain"),
+    ("destination_name", ""),
+    ("case_ref", "x" * 61),
+    ("notes", "bad\tvalue"),
+])
+def test_patch_transport_details_validates_fields(monkeypatch, field, value):
+    client, db = setup_client(monkeypatch)
+    seed_transport(db)
+    response = client.patch("/transports/transport-1/details", json={field: value})
+    assert response.status_code == 422
 
 
 def test_abort_from_pending_and_active(monkeypatch):

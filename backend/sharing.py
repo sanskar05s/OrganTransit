@@ -114,7 +114,7 @@ async def join_transport(body: JoinBody, user: dict = Depends(get_current_user))
 
 
 def _mine(user: dict):
-    columns = "id,transport_code,status,source_type,created_at"
+    columns = "id,transport_code,status,source_type,created_at,organ_type,origin_name,destination_name,case_ref,notes"
     if user.get("role") == "doctor":
         result = supabase.table("transports").select(columns).eq("doctor_id", user["id"]).order("created_at", desc=True).execute()
         return result.data or []

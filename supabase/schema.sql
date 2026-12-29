@@ -51,7 +51,17 @@ create table transports (
   started_at      timestamptz,
   ended_at        timestamptz,
   transport_code  text unique,
-  ended_reason    text
+  ended_reason    text,
+  organ_type      text constraint transports_organ_type_check
+                    check (organ_type is null or organ_type in ('kidney', 'liver', 'heart', 'lung', 'pancreas', 'intestine', 'cornea', 'other')),
+  origin_name     text constraint transports_origin_name_length_check
+                    check (origin_name is null or char_length(origin_name) <= 120),
+  destination_name text constraint transports_destination_name_length_check
+                    check (destination_name is null or char_length(destination_name) <= 120),
+  case_ref        text constraint transports_case_ref_length_check
+                    check (case_ref is null or char_length(case_ref) <= 60),
+  notes           text constraint transports_notes_length_check
+                    check (notes is null or char_length(notes) <= 500)
 );
 alter table transports enable row level security;
 

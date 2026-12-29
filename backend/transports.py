@@ -3,9 +3,10 @@ import asyncio
 import logging
 import secrets
 import string
+import unicodedata
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, field_validator
 
 from blynk import blynk_set
 from deps import get_current_user, require_doctor, require_doctor_for_transport
@@ -16,8 +17,51 @@ router = APIRouter(tags=["transports"])
 logger = logging.getLogger(__name__)
 
 
-class CreateTransportBody(BaseModel):
+ORGAN_TYPES = ("kidney", "liver", "heart", "lung", "pancreas", "intestine", "cornea", "other")
+
+
+def _clean_detail(value, field_name: str):
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValueError(f"{field_name} must be text")
+    if any(unicodedata.category(char) == "Cc" for char in value):
+        raise ValueError(f"{field_name} cannot contain control characters")
+    cleaned = " ".join(value.split())
+    if field_name == "organ_type":
+        cleaned = cleaned.lower()
+        if cleaned not in ORGAN_TYPES:
+            raise ValueError("organ_type must be a supported organ type")
+    elif field_name == "origin_name" and len(cleaned) > 120:
+        raise ValueError("origin_name must be at most 120 characters")
+    elif field_name == "destination_name" and len(cleaned) > 120:
+        raise ValueError("destination_name must be at most 120 characters")
+    elif field_name == "case_ref" and len(cleaned) > 60:
+        raise ValueError("case_ref must be at most 60 characters")
+    elif field_name == "notes" and len(cleaned) > 500:
+        raise ValueError("notes must be at most 500 characters")
+    if field_name in {"organ_type", "destination_name"} and not cleaned:
+        raise ValueError(f"{field_name} is required")
+    return cleaned or None
+
+
+class TransportDetails(BaseModel):
+    organ_type: str | None = None
+    origin_name: str | None = Field(default=None, max_length=120)
+    destination_name: str | None = Field(default=None, max_length=120)
+    case_ref: str | None = Field(default=None, max_length=60)
+    notes: str | None = Field(default=None, max_length=500)
+
+    @field_validator("organ_type", "origin_name", "destination_name", "case_ref", "notes", mode="before")
+    @classmethod
+    def normalize_fields(cls, value, info):
+        return _clean_detail(value, info.field_name)
+
+
+class CreateTransportBody(TransportDetails):
     source: str = "blynk"
+    organ_type: str
+    destination_name: str
 
 
 def _transport(transport_id: str):
@@ -63,7 +107,7 @@ def _set_status(transport_id: str, fields: dict, expected_status: str):
 
 
 @router.post("/transports", status_code=status.HTTP_201_CREATED)
-async def create_transport(body: CreateTransportBody = CreateTransportBody(), user: dict = Depends(require_doctor)):
+async def create_transport(body: CreateTransportBody, user: dict = Depends(require_doctor)):
     if body.source not in {"blynk", "simulated"}:
         raise HTTPException(status_code=422, detail="source must be blynk or simulated")
     today = datetime.now(timezone.utc).strftime("%Y%m%d")
@@ -75,7 +119,7 @@ async def create_transport(body: CreateTransportBody = CreateTransportBody(), us
             try:
                 created = await asyncio.to_thread(lambda: supabase.table("transports").insert(
                     {"doctor_id": user["id"], "status": "pending", "transport_code": code,
-                     "source_type": body.source}
+                     "source_type": body.source, **body.model_dump(exclude={"source"})}
                 ).execute())
             except Exception as exc:
                 if getattr(exc, "code", None) == "23505":
@@ -84,6 +128,42 @@ async def create_transport(body: CreateTransportBody = CreateTransportBody(), us
             if created.data:
                 return {"transport": created.data[0], "source_type": body.source}
     raise HTTPException(status_code=409, detail="could not allocate a transport code")
+
+
+@router.patch("/transports/{transport_id}/details")
+async def update_transport_details(
+    transport_id: str,
+    body: TransportDetails,
+    user: dict = Depends(require_doctor),
+):
+    try:
+        await require_doctor_for_transport(transport_id, user)
+    except HTTPException as exc:
+        if exc.status_code == 403:
+            raise HTTPException(status_code=404, detail="transport not found") from None
+        raise
+    row = await asyncio.to_thread(_transport, transport_id)
+    if not row:
+        raise HTTPException(status_code=404, detail="transport not found")
+    if row.get("status") in {"completed", "aborted"}:
+        raise HTTPException(status_code=409, detail="terminal transports are read-only")
+    fields = body.model_dump(exclude_unset=True)
+    if not fields:
+        raise HTTPException(status_code=422, detail="at least one transport detail is required")
+    if "organ_type" in fields and fields["organ_type"] is None:
+        raise HTTPException(status_code=422, detail="organ_type is required")
+    if "destination_name" in fields and fields["destination_name"] is None:
+        raise HTTPException(status_code=422, detail="destination_name is required")
+    try:
+        result = await asyncio.to_thread(
+            lambda: supabase.table("transports").update(fields).eq("id", transport_id).execute()
+        )
+    except Exception as exc:
+        raise_lifecycle_conflict(exc)
+        raise
+    if not result.data:
+        raise HTTPException(status_code=409, detail="transport changed state; refresh and retry")
+    return {"transport": result.data[0]}
 
 
 @router.post("/transports/{transport_id}/start")

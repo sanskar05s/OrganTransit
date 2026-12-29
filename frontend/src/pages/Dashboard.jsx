@@ -16,6 +16,55 @@ const MODES = [
   { value: 'demo', label: 'Demo', range: '25\u00b0C \u2013 30\u00b0C', bounds: [25, 30] },
 ]
 const CHART_POINTS = 20
+const ORGAN_TYPES = ['kidney', 'liver', 'heart', 'lung', 'pancreas', 'intestine', 'cornea', 'other']
+
+const emptyDetails = () => ({
+  organ_type: '', origin_name: '', destination_name: '', case_ref: '', notes: '',
+})
+
+function TransportDetailsFields({ details, onChange, disabled = false }) {
+  const set = (field) => (event) => onChange((current) => ({ ...current, [field]: event.target.value }))
+  return (
+    <div className="transport-details-form">
+      <label>Organ type <span aria-hidden="true">*</span>
+        <select required value={details.organ_type} onChange={set('organ_type')} disabled={disabled}>
+          <option value="">Select organ type</option>
+          {ORGAN_TYPES.map((organ) => <option key={organ} value={organ}>{organ[0].toUpperCase() + organ.slice(1)}</option>)}
+        </select>
+      </label>
+      <label>Origin hospital
+        <input value={details.origin_name} onChange={set('origin_name')} maxLength={120} disabled={disabled} />
+      </label>
+      <label>Destination hospital <span aria-hidden="true">*</span>
+        <input required value={details.destination_name} onChange={set('destination_name')} maxLength={120} disabled={disabled} />
+      </label>
+      <label>Case reference
+        <input value={details.case_ref} onChange={set('case_ref')} maxLength={60} disabled={disabled} />
+        <small>Do not enter patient names or ID numbers.</small>
+      </label>
+      <label>Notes
+        <textarea value={details.notes} onChange={set('notes')} maxLength={500} rows={2} disabled={disabled} />
+      </label>
+    </div>
+  )
+}
+
+function NewTransportForm({ source, onSourceChange, details, onDetailsChange, busy, onCreate, buttonText }) {
+  return (
+    <div className="control-panel transport-create-panel">
+      <label className="source-picker">Source
+        <select value={source} onChange={(event) => onSourceChange(event.target.value)} disabled={busy}>
+          <option value="blynk">Hardware (Blynk)</option>
+          <option value="simulated">Simulated demo</option>
+        </select>
+      </label>
+      <TransportDetailsFields details={details} onChange={onDetailsChange} disabled={busy} />
+      <button className="btn-primary" onClick={onCreate} disabled={busy || !details.organ_type || !details.destination_name.trim()}>
+        {buttonText}
+      </button>
+    </div>
+  )
+}
 
 function useTheme() {
   const [theme, setTheme] = useState(() => localStorage.getItem('theme') || 'dark')
@@ -43,6 +92,9 @@ export default function Dashboard() {
   const [showJoinPanel, setShowJoinPanel] = useState(false)
   const [busy, setBusy] = useState(false)
   const [sourceChoice, setSourceChoice] = useState('blynk')
+  const [newDetails, setNewDetails] = useState(emptyDetails)
+  const [detailsEditing, setDetailsEditing] = useState(false)
+  const [detailsDraft, setDetailsDraft] = useState(emptyDetails)
   const [loadingTransport, setLoadingTransport] = useState(true)
 
   const latestReading = readings[readings.length - 1] ?? null
@@ -166,13 +218,38 @@ export default function Dashboard() {
   async function createTransport() {
     setBusy(true)
     try {
-      const result = await api.createTransport(session, sourceChoice)
+      const result = await api.createTransport(session, sourceChoice, newDetails)
       setTransport(result.transport)
+      setNewDetails(emptyDetails())
       setTokenSaved(false)
       setDeviceWarning('')
       setActionError('')
     } catch (e) { setActionError(e.message || 'Could not create transport.') }
     finally { setBusy(false) }
+  }
+
+  function beginDetailsEdit() {
+    setDetailsDraft({
+      organ_type: transport.organ_type || '',
+      origin_name: transport.origin_name || '',
+      destination_name: transport.destination_name || '',
+      case_ref: transport.case_ref || '',
+      notes: transport.notes || '',
+    })
+    setDetailsEditing(true)
+  }
+
+  async function saveTransportDetails() {
+    if (!transport) return
+    setBusy(true)
+    try {
+      const result = await api.updateTransportDetails(transport.id, session, detailsDraft)
+      setTransport(result.transport)
+      setDetailsEditing(false)
+      setActionError('')
+    } catch (e) {
+      setActionError(e.message || 'Could not save transport details.')
+    } finally { setBusy(false) }
   }
 
   async function toggleSystem() {
@@ -319,15 +396,9 @@ export default function Dashboard() {
           {role === 'doctor' ? (
             <>
               <p>No transport yet.</p>
-              <label className="source-picker">Source
-                <select value={sourceChoice} onChange={(e) => setSourceChoice(e.target.value)} disabled={busy}>
-                  <option value="blynk">Hardware (Blynk)</option>
-                  <option value="simulated">Simulated demo</option>
-                </select>
-              </label>
-              <button className="btn-primary" onClick={createTransport} disabled={busy}>
-                Create transport
-              </button>
+              <NewTransportForm source={sourceChoice} onSourceChange={setSourceChoice}
+                details={newDetails} onDetailsChange={setNewDetails} busy={busy}
+                onCreate={createTransport} buttonText="Create transport" />
             </>
           ) : (
             <>
@@ -345,18 +416,39 @@ export default function Dashboard() {
             {role !== 'doctor' && transport.status === 'pending' && <span>Waiting for the doctor to start</span>}
           </div>
 
+          <section className="transport-details-panel panel" aria-label="Transport details">
+            <div className="panel-header">
+              <h2>{transport.transport_code || 'Transport details'}</h2>
+              {role === 'doctor' && ['pending', 'active'].includes(transport.status) && !detailsEditing && (
+                <button onClick={beginDetailsEdit} disabled={busy}>Edit details</button>
+              )}
+            </div>
+            {detailsEditing ? (
+              <div className="transport-details-edit">
+                <TransportDetailsFields details={detailsDraft} onChange={setDetailsDraft} disabled={busy} />
+                <div className="details-actions">
+                  <button className="btn-primary" onClick={saveTransportDetails} disabled={busy || !detailsDraft.organ_type || !detailsDraft.destination_name.trim()}>
+                    {busy ? 'Saving…' : 'Save details'}
+                  </button>
+                  <button onClick={() => setDetailsEditing(false)} disabled={busy}>Cancel</button>
+                </div>
+              </div>
+            ) : (
+              <div className="transport-details-summary">
+                <strong>{transport.organ_type || 'Organ not set'}</strong>
+                <span>{transport.origin_name || 'Origin not set'} → {transport.destination_name || 'Destination not set'}</span>
+                {transport.case_ref && <span>Case reference: {transport.case_ref}</span>}
+                {transport.notes && <p>{transport.notes}</p>}
+              </div>
+            )}
+          </section>
+
           {transport.status === 'completed' || transport.status === 'aborted' ? (
             <div className="control-panel lifecycle-panel">
               <strong>This transport is {transport.status}. It is read-only.</strong>
-              {role === 'doctor' && <>
-                <label className="source-picker">Source
-                  <select value={sourceChoice} onChange={(e) => setSourceChoice(e.target.value)} disabled={busy}>
-                    <option value="blynk">Hardware (Blynk)</option>
-                    <option value="simulated">Simulated demo</option>
-                  </select>
-                </label>
-                <button className="btn-primary" onClick={createTransport} disabled={busy}>New transport</button>
-              </>}
+              {role === 'doctor' && <NewTransportForm source={sourceChoice} onSourceChange={setSourceChoice}
+                details={newDetails} onDetailsChange={setNewDetails} busy={busy}
+                onCreate={createTransport} buttonText="New transport" />}
             </div>
           ) : null}
 

@@ -40,8 +40,13 @@ async function authedBlobFetch(path, session) {
 }
 
 export const api = {
-  createTransport: (session, source = 'blynk') =>
-    authedFetch('/transports', session, { method: 'POST', body: JSON.stringify({ source }) }),
+  createTransport: (session, source, details) =>
+    authedFetch('/transports', session, { method: 'POST', body: JSON.stringify({ source, ...details }) }),
+
+  updateTransportDetails: (transportId, session, details) =>
+    authedFetch(`/transports/${transportId}/details`, session, {
+      method: 'PATCH', body: JSON.stringify(details),
+    }),
 
   startTransport: (transportId, session) =>
     authedFetch(`/transports/${transportId}/start`, session, { method: 'POST' }),

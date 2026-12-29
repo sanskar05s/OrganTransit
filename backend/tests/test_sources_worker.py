@@ -104,7 +104,9 @@ def test_worker_continues_after_transport_error(monkeypatch):
 
 def test_simulated_transport_api_skips_blynk(monkeypatch):
     client, db = setup_client(monkeypatch)
-    response = client.post("/transports", json={"source": "simulated"})
+    response = client.post("/transports", json={
+        "source": "simulated", "organ_type": "kidney", "destination_name": "Hospital",
+    })
     assert response.status_code == 201
     transport = response.json()["transport"]
     assert transport["source_type"] == "simulated"
@@ -118,7 +120,9 @@ def test_simulated_transport_api_skips_blynk(monkeypatch):
 
 def test_create_rejects_invalid_source(monkeypatch):
     client, _db = setup_client(monkeypatch)
-    assert client.post("/transports", json={"source": "unknown"}).status_code == 422
+    assert client.post("/transports", json={
+        "source": "unknown", "organ_type": "kidney", "destination_name": "Hospital",
+    }).status_code == 422
 
 
 def test_worker_lease_fake_rpc(monkeypatch):

@@ -242,6 +242,81 @@ button {
 .lifecycle-panel {
   flex-wrap: wrap;
 }
+.transport-create-panel {
+  width: min(760px, 100%);
+  margin: 16px auto 0;
+  padding: 16px;
+  text-align: left;
+}
+.transport-details-panel {
+  margin: 0 28px 16px;
+}
+.transport-details-panel .panel-header button,
+.details-actions button {
+  padding: 8px 12px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: var(--teal-dim);
+  color: var(--teal);
+  cursor: pointer;
+}
+.transport-details-form {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.transport-details-form label {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  color: var(--text-muted);
+  font-size: 0.82rem;
+}
+.transport-details-form input,
+.transport-details-form select,
+.transport-details-form textarea {
+  width: 100%;
+  padding: 9px 12px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  color: var(--white);
+  font-family: var(--font);
+}
+.transport-details-form select option {
+  background: var(--bg-card);
+  color: var(--white);
+}
+.transport-details-form small {
+  color: var(--text-muted);
+  font-size: 0.72rem;
+}
+.transport-details-form label:last-child {
+  grid-column: 1 / -1;
+}
+.transport-details-edit {
+  padding: 14px 18px;
+}
+.transport-details-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 14px 18px;
+  color: var(--text-muted);
+}
+.transport-details-summary strong {
+  color: var(--white);
+  text-transform: capitalize;
+}
+.transport-details-summary p {
+  margin: 0;
+  white-space: pre-wrap;
+}
+.details-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 12px;
+}
 .status-badge {
   display: inline-block;
   padding: 5px 10px;
@@ -523,6 +598,9 @@ button {
   .main-grid {
     grid-template-columns: 1fr;
   }
+  .transport-details-form {
+    grid-template-columns: 1fr;
+  }
 }
 
 /* ---------- Light theme ---------- */
@@ -549,7 +627,10 @@ button {
 [data-theme='light'] .control-panel input,
 [data-theme='light'] .ai-chat-footer input,
 [data-theme='light'] .input-group input,
-[data-theme='light'] .share-code-form input {
+[data-theme='light'] .share-code-form input,
+[data-theme='light'] .transport-details-form input,
+[data-theme='light'] .transport-details-form select,
+[data-theme='light'] .transport-details-form textarea {
   background: rgba(0, 0, 0, 0.04);
 }
 [data-theme='light'] .ai-msg.user {
