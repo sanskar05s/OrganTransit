@@ -7,6 +7,7 @@ import time
 import uuid
 
 from poller import READING_KEYS, evaluate_alerts
+from events import DEVICE_OFFLINE, DEVICE_ONLINE, log_event
 from sources import make_source
 from supabase_client import supabase
 
@@ -23,6 +24,8 @@ def _set_device_state(transport_id: str, online: bool, error: str | None):
     if row.get("device_online") is online and row.get("last_error") == error:
         return
     supabase.table("transports").update({"device_online": online, "last_error": error}).eq("id", transport_id).execute()
+    if row.get("device_online") is not online:
+        log_event(transport_id, DEVICE_ONLINE if online else DEVICE_OFFLINE)
 
 
 async def process_transport(transport: dict, failure_counts: dict | None = None):

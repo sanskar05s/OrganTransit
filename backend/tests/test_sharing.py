@@ -6,6 +6,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 import deps
+import events
 import sharing
 from deps import get_current_user
 
@@ -56,6 +57,7 @@ class DB:
             "transports": [{"id": "t1", "doctor_id": "doctor-1", "status": "pending", "created_at": "2026-12-24T00:00:00+00:00", "transport_code": "OT-20261224-A1B2"}],
             "transport_share_codes": [],
             "transport_viewers": [],
+            "transport_events": [],
             "profiles": [{"id": "family-1", "full_name": "Family One", "email": "hidden@example.test"}],
         }
         self.rpc_data = "t1"
@@ -74,6 +76,7 @@ def client_for(monkeypatch, user=None):
     db = DB()
     monkeypatch.setattr(sharing, "supabase", db)
     monkeypatch.setattr(deps, "supabase", db)
+    monkeypatch.setattr(events, "supabase", db)
     app = FastAPI()
     app.include_router(sharing.router)
     if user is not None:
@@ -99,10 +102,13 @@ def test_create_code_uses_two_verified_email_allowlist_and_24_hour_expiry(monkey
     payload = response.json()
     assert re.fullmatch(r"[ABCDEFGHJKMNPQRSTVWXYZ23456789]{8}", payload["code"])
     assert payload["max_uses"] == 2
+    assert db.tables["transport_events"][-1]["type"] == events.SHARE_CODE_CREATED
     stored = db.tables["transport_share_codes"][0]
     assert stored["allowed_emails"] == ["one@example.test", "two@example.test"]
     expires = datetime.fromisoformat(stored["expires_at"])
     assert timedelta(hours=23, minutes=59) < expires - datetime.now(timezone.utc) < timedelta(hours=24, minutes=1)
+    assert client.delete("/transports/t1/share-codes/code-1").status_code == 200
+    assert db.tables["transport_events"][-1]["type"] == events.SHARE_CODE_REVOKED
 
 
 def test_create_code_rejects_duplicate_emails_and_non_owner(monkeypatch):
@@ -126,6 +132,7 @@ def test_family_redeems_normalized_code_using_verified_account_email(monkeypatch
     assert response.status_code == 200
     assert response.json() == {"transport_id": "t1"}
     assert db.rpc_args == ("redeem_share_code", {"p_code": "ABCD1234", "p_profile": "family-1", "p_email": "one@example.test"})
+    assert db.tables["transport_events"][-1]["type"] == events.VIEWER_JOINED
 
 
 def test_join_is_family_only_and_invalid_redemptions_are_generic(monkeypatch):
@@ -158,6 +165,7 @@ def test_viewer_list_does_not_return_email(monkeypatch):
     db.tables["transport_viewers"].append({"transport_id": "t1", "profile_id": "family-1", "joined_at": "2026-12-24T00:00:00+00:00"})
     monkeypatch.setattr(sharing, "supabase", db)
     monkeypatch.setattr(deps, "supabase", db)
+    monkeypatch.setattr(events, "supabase", db)
     app = FastAPI()
     app.include_router(sharing.router)
     app.dependency_overrides[get_current_user] = lambda: doctor()
@@ -165,6 +173,9 @@ def test_viewer_list_does_not_return_email(monkeypatch):
     assert response.status_code == 200
     assert response.json()["viewers"] == [{"profile_id": "family-1", "full_name": "Family One", "joined_at": "2026-12-24T00:00:00+00:00"}]
     assert "email" not in response.text
+    removed = TestClient(app).delete("/transports/t1/viewers/family-1")
+    assert removed.status_code == 200
+    assert db.tables["transport_events"][-1]["type"] == events.VIEWER_REMOVED
 
 
 def test_family_transport_list_is_link_scoped_and_manual_selector_data(monkeypatch):

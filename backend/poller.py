@@ -1,8 +1,10 @@
 """Compatibility helpers for worker polling and existing callers."""
+import asyncio
 from datetime import datetime, timezone
 import logging
 
 from rules import evaluate
+from events import ALERT_OPENED, ALERT_RESOLVED, log_event
 from supabase_client import supabase
 
 DEFAULT_PINS = {
@@ -30,11 +32,16 @@ async def evaluate_alerts(transport_id: str, temp_mode: str, values: dict):
             supabase.table("alerts").insert(
                 {"transport_id": transport_id, "type": alert_type, "message": message}
             ).execute()
+            await asyncio.to_thread(log_event, transport_id, ALERT_OPENED, None, {"alert_type": alert_type})
     for alert_type in all_types:
         if alert_type not in active_types:
+            existing = (supabase.table("alerts").select("id").eq("transport_id", transport_id)
+                        .eq("type", alert_type).eq("resolved", False).execute())
             supabase.table("alerts").update(
                 {"resolved": True, "resolved_at": datetime.now(timezone.utc).isoformat()}
             ).eq("transport_id", transport_id).eq("type", alert_type).eq("resolved", False).execute()
+            for _alert in existing.data or []:
+                await asyncio.to_thread(log_event, transport_id, ALERT_RESOLVED, None, {"alert_type": alert_type})
 
 
 async def poll_once():

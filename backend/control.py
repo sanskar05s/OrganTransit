@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field, field_validator
 from supabase_client import supabase
 from deps import require_doctor, require_doctor_for_transport
 from blynk import blynk_set
+from events import MODE_CHANGED, SYSTEM_TOGGLED, log_event
 from lifecycle import raise_lifecycle_conflict
 
 router = APIRouter(prefix="/transports/{transport_id}", tags=["control"])
@@ -31,7 +32,7 @@ class ModeBody(BaseModel):
 @router.post("/mode")
 async def set_mode(transport_id: str, body: ModeBody, user: dict = Depends(require_doctor)):
     await require_doctor_for_transport(transport_id, user)
-    transport = await asyncio.to_thread(lambda: supabase.table("transports").select("status, source_type").eq("id", transport_id).execute())
+    transport = await asyncio.to_thread(lambda: supabase.table("transports").select("status, source_type, temp_mode").eq("id", transport_id).execute())
     if transport.data and transport.data[0]["status"] in {"completed", "aborted"}:
         raise HTTPException(status_code=409, detail="terminal transports are read-only")
     if body.mode not in MODE_TO_BLYNK_VALUE:
@@ -42,6 +43,10 @@ async def set_mode(transport_id: str, body: ModeBody, user: dict = Depends(requi
     except Exception as exc:
         raise_lifecycle_conflict(exc)
         raise
+
+    old_mode = (transport.data[0].get("temp_mode") or "cold") if transport.data else "cold"
+    if old_mode != body.mode:
+        await asyncio.to_thread(log_event, transport_id, MODE_CHANGED, user["id"], {"from": old_mode, "to": body.mode})
 
     if transport.data and transport.data[0].get("source_type", "blynk") == "simulated":
         return {"status": "ok", "temp_mode": body.mode, "device_synced": True}
@@ -62,7 +67,7 @@ class SystemBody(BaseModel):
 async def set_system(transport_id: str, body: SystemBody, user: dict = Depends(require_doctor)):
     await require_doctor_for_transport(transport_id, user)
 
-    transport = await asyncio.to_thread(lambda: supabase.table("transports").select("status, source_type").eq("id", transport_id).execute())
+    transport = await asyncio.to_thread(lambda: supabase.table("transports").select("status, source_type, system_active").eq("id", transport_id).execute())
     if not transport.data:
         raise HTTPException(status_code=404, detail="transport not found")
     if transport.data[0]["status"] != "active":
@@ -73,6 +78,9 @@ async def set_system(transport_id: str, body: SystemBody, user: dict = Depends(r
     except Exception as exc:
         raise_lifecycle_conflict(exc)
         raise
+
+    if transport.data[0].get("system_active") != body.active:
+        await asyncio.to_thread(log_event, transport_id, SYSTEM_TOGGLED, user["id"], {"on": body.active})
 
     if transport.data[0].get("source_type", "blynk") == "simulated":
         return {"status": "ok", "system_active": body.active, "device_synced": True}

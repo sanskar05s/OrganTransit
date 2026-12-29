@@ -159,6 +159,17 @@ create table ai_messages (
 create index idx_ai_messages_transport_ts on ai_messages (transport_id, ts);
 alter table ai_messages enable row level security;
 
+create table transport_events (
+  id            bigint generated always as identity primary key,
+  transport_id  uuid not null references transports (id) on delete cascade,
+  ts            timestamptz not null default now(),
+  type          text not null,
+  actor_id      uuid references profiles (id),
+  payload       jsonb not null default '{}'::jsonb
+);
+create index idx_transport_events_transport_id_desc on transport_events (transport_id, id desc);
+alter table transport_events enable row level security;
+
 -- ============================================================
 -- PART B — FUNCTIONS + TRIGGER
 -- ============================================================
@@ -238,6 +249,39 @@ create trigger alerts_reject_terminal_transport_insert
 create trigger sensor_readings_reject_terminal_transport_insert
   before insert on sensor_readings
   for each row execute function reject_terminal_transport_child_insert();
+
+create or replace function reject_transport_event_update()
+returns trigger
+language plpgsql
+set search_path = public
+as $$
+begin
+  raise exception 'events are append-only';
+end;
+$$;
+
+create or replace function reject_transport_event_delete()
+returns trigger
+language plpgsql
+set search_path = public
+as $$
+begin
+  -- PostgreSQL documents pg_trigger_depth() as the current trigger nesting
+  -- level. A direct row delete runs at level 1; an FK cascade reaches this
+  -- trigger nested under the parent delete at a greater level.
+  if pg_trigger_depth() <= 1 then
+    raise exception 'events are append-only';
+  end if;
+  return old;
+end;
+$$;
+
+create trigger transport_events_no_update
+  before update on transport_events
+  for each row execute function reject_transport_event_update();
+create trigger transport_events_no_direct_delete
+  before delete on transport_events
+  for each row execute function reject_transport_event_delete();
 
 create or replace function acquire_worker_lease(
   p_name text,
@@ -407,6 +451,8 @@ create policy "share_codes_select_doctor" on transport_share_codes for select
 
 grant select, insert, update, delete on transport_share_codes to service_role;
 grant select, insert, delete on transport_viewers to service_role;
+grant select, insert on transport_events to service_role;
+grant select on transport_events to authenticated;
 grant select on profiles, transports to service_role;
 
 create policy "readings_select_doctor_own" on sensor_readings for select
@@ -428,6 +474,24 @@ create policy "alerts_select_family_linked" on alerts for select
     where tv.transport_id = alerts.transport_id and tv.profile_id = auth.uid()
   ));
 
+create policy "transport_events_select_doctor" on transport_events for select
+  using (exists (
+    select 1 from transports t
+    where t.id = transport_events.transport_id and t.doctor_id = auth.uid()
+  ));
+
+create policy "transport_events_select_family" on transport_events for select
+  using (
+    type in ('created', 'started', 'completed', 'aborted', 'mode_changed',
+             'alert_opened', 'alert_resolved', 'device_offline', 'device_online',
+             'sensor_fault', 'sensor_recovered')
+    and exists (
+      select 1 from transport_viewers tv
+      where tv.transport_id = transport_events.transport_id and tv.profile_id = auth.uid()
+    )
+  );
+-- No insert, update, or delete policies: event writes are backend-only.
+
 -- No insert policy: only service_role writes alerts.
 
 create policy "ai_messages_select_participants" on ai_messages for select
@@ -447,7 +511,7 @@ declare
   table_name text;
 begin
   if exists (select 1 from pg_publication where pubname = 'supabase_realtime') then
-    foreach table_name in array array['transports', 'sensor_readings', 'alerts'] loop
+    foreach table_name in array array['transports', 'sensor_readings', 'alerts', 'transport_events'] loop
       if not exists (
         select 1 from pg_publication_tables
         where pubname = 'supabase_realtime'

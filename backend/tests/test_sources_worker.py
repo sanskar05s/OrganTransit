@@ -5,6 +5,7 @@ from types import SimpleNamespace
 import pytest
 
 import sources
+import events
 import worker
 import transports
 import control
@@ -34,6 +35,16 @@ def test_simulated_source_is_deterministic_and_has_scenarios():
     assert source.read(start + timedelta(seconds=80)).values["tilt"] == 55
 
 
+def test_simulated_route_interpolates_at_a_plausible_speed():
+    start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    source = sources.SimulatedSource("route-test", "cold", start)
+    first = source.read(start).values
+    midpoint = source.read(start + timedelta(seconds=60)).values
+    next_point = source.read(start + timedelta(seconds=120)).values
+    assert first["lat"] < midpoint["lat"] < next_point["lat"]
+    assert first["lng"] > midpoint["lng"] > next_point["lng"]
+
+
 def test_blynk_source_ok_and_no_data(monkeypatch):
     async def values(_token, _pins):
         return {"temp": 4.5, "hum": None}
@@ -56,6 +67,7 @@ def test_process_transport_inserts_and_no_data_skips(monkeypatch):
     seed_transport(db, status="active", token="test-token")
     monkeypatch.setattr(worker, "supabase", db)
     monkeypatch.setattr(poller, "supabase", db)
+    monkeypatch.setattr(events, "supabase", db)
 
     class Source:
         def __init__(self, result): self.result = result
@@ -74,6 +86,7 @@ def test_process_transport_marks_offline_after_three_failures(monkeypatch):
     seed_transport(db, status="active", token="test-token")
     monkeypatch.setattr(worker, "supabase", db)
     monkeypatch.setattr(poller, "supabase", db)
+    monkeypatch.setattr(events, "supabase", db)
     class Source:
         def read(self): return sources.ReadingResult({}, False, "no data from device")
     monkeypatch.setattr(worker, "make_source", lambda *_: Source())
@@ -89,6 +102,21 @@ def test_process_transport_marks_offline_after_three_failures(monkeypatch):
     monkeypatch.setattr(worker, "make_source", lambda *_: OnlineSource())
     assert asyncio.run(worker.process_transport(transport, failures)) is True
     assert transport["device_online"] is True and transport["last_error"] is None
+    assert [row["type"] for row in db.tables["transport_events"]] == [
+        events.DEVICE_OFFLINE, events.DEVICE_ONLINE,
+    ]
+
+
+def test_worker_logs_alert_opened_and_resolved(monkeypatch):
+    db = FakeSupabase()
+    monkeypatch.setattr(poller, "supabase", db)
+    monkeypatch.setattr(events, "supabase", db)
+    asyncio.run(poller.evaluate_alerts("transport-1", "cold", {"temp": 9.0}))
+    asyncio.run(poller.evaluate_alerts("transport-1", "cold", {"temp": 5.0}))
+    assert [row["type"] for row in db.tables["transport_events"]] == [
+        events.ALERT_OPENED, events.ALERT_RESOLVED,
+    ]
+    assert db.tables["transport_events"][0]["payload"] == {"alert_type": "temperature"}
 
 
 def test_worker_continues_after_transport_error(monkeypatch):

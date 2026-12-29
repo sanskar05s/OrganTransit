@@ -71,8 +71,13 @@ class SimulatedSource:
             ldr = 800
         if 78 <= phase < 83:
             tilt = 55.0
-        route_index = (tick // 120) % len(self.ROUTE)
-        lat, lng = self.ROUTE[route_index]
+        route_progress = tick / 120.0
+        route_index = int(route_progress) % len(self.ROUTE)
+        fraction = route_progress - int(route_progress)
+        start_point = self.ROUTE[route_index]
+        end_point = self.ROUTE[(route_index + 1) % len(self.ROUTE)]
+        lat = start_point[0] + (end_point[0] - start_point[0]) * fraction
+        lng = start_point[1] + (end_point[1] - start_point[1]) * fraction
         values = {"temp": round(temp, 2), "hum": 55 + digest[4] % 16,
                   "ax": round(ax, 2), "ay": ay, "az": az, "ldr": ldr,
                   "tilt": tilt, "lat": lat, "lng": lng}

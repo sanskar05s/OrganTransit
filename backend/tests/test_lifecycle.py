@@ -18,6 +18,7 @@ from fastapi.testclient import TestClient
 
 import control
 import deps
+import events
 import poller
 import transports
 from deps import get_current_user
@@ -93,6 +94,8 @@ class MutationQuery:
             row.setdefault("id", f"transport-{len(rows) + 1}")
             row.setdefault("status", "pending")
             row.setdefault("system_active", False)
+            if self.name == "alerts":
+                row.setdefault("resolved", False)
             rows.append(row)
             return SimpleNamespace(data=[dict(row)])
         if self.operation == "upsert":
@@ -120,7 +123,7 @@ class DuplicateKeyError(Exception):
 
 class FakeSupabase:
     def __init__(self):
-        self.tables = {"transports": [], "transport_secrets": [], "alerts": []}
+        self.tables = {"transports": [], "transport_secrets": [], "alerts": [], "transport_events": []}
         self.fail_alert_update = False
         self.cas_conflict_status = None
         self.trigger_error = None
@@ -134,6 +137,7 @@ def setup_client(monkeypatch, user=None, sync_result=True):
     db = FakeSupabase()
     monkeypatch.setattr(transports, "supabase", db)
     monkeypatch.setattr(control, "supabase", db)
+    monkeypatch.setattr(events, "supabase", db)
     monkeypatch.setattr(deps, "supabase", db)
 
     async def blynk_set(_token, _pin, _value):
@@ -285,6 +289,27 @@ def test_create_transport_details_are_normalized_and_required(monkeypatch):
     assert client.post("/transports", json={"organ_type": "brain", "destination_name": "Hospital"}).status_code == 422
 
 
+def test_routes_append_lifecycle_mode_system_and_details_events(monkeypatch):
+    client, db = setup_client(monkeypatch)
+    created = client.post("/transports", json={
+        "source": "simulated", "organ_type": "kidney", "destination_name": "Hospital",
+    })
+    transport_id = created.json()["transport"]["id"]
+    assert client.patch(f"/transports/{transport_id}/details", json={"notes": "Use side door"}).status_code == 200
+    assert client.post(f"/transports/{transport_id}/mode", json={"mode": "perfusion"}).status_code == 200
+    assert client.post(f"/transports/{transport_id}/start").status_code == 200
+    assert client.post(f"/transports/{transport_id}/system", json={"active": False}).status_code == 200
+    assert client.post(f"/transports/{transport_id}/complete").status_code == 200
+    rows = db.tables["transport_events"]
+    assert [row["type"] for row in rows] == [
+        events.CREATED, events.DETAILS_UPDATED, events.MODE_CHANGED,
+        events.STARTED, events.SYSTEM_TOGGLED, events.COMPLETED,
+    ]
+    assert rows[1]["payload"] == {"fields": ["notes"]}
+    assert rows[2]["payload"] == {"from": "cold", "to": "perfusion"}
+    assert rows[4]["payload"] == {"on": False}
+
+
 @pytest.mark.parametrize("field,value", [
     ("origin_name", "x" * 121),
     ("destination_name", "x" * 121),
@@ -348,12 +373,14 @@ def test_abort_from_pending_and_active(monkeypatch):
     assert pending.status_code == 200
     assert pending.json()["transport"]["status"] == "aborted"
     assert pending.json()["alerts_resolved"] is True
+    assert db.tables["transport_events"][-1]["type"] == events.ABORTED
 
     client, db = setup_client(monkeypatch)
     seed_transport(db, status="active")
     active = client.post("/transports/transport-1/abort")
     assert active.status_code == 200
     assert active.json()["transport"]["status"] == "aborted"
+    assert db.tables["transport_events"][-1]["type"] == events.ABORTED
 
 
 def test_complete_from_pending_and_double_complete_give_409(monkeypatch):

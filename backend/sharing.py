@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field, field_validator
 
 from deps import get_current_user, require_doctor_for_transport
+from events import SHARE_CODE_CREATED, SHARE_CODE_REVOKED, VIEWER_JOINED, VIEWER_REMOVED, log_event
 from supabase_client import supabase
 
 router = APIRouter(prefix="/transports", tags=["sharing"])
@@ -110,6 +111,7 @@ async def join_transport(body: JoinBody, user: dict = Depends(get_current_user))
             raise ValueError("invalid redemption")
     except Exception:
         raise HTTPException(status_code=400, detail="Invalid or expired code") from None
+    await asyncio.to_thread(log_event, str(transport_id), VIEWER_JOINED, user["id"])
     return {"transport_id": str(transport_id)}
 
 
@@ -143,6 +145,7 @@ async def create_share_code(transport_id: str, body: ShareCodeBody, user: dict =
         raise
     except Exception:
         raise HTTPException(status_code=503, detail="could not create share code") from None
+    await asyncio.to_thread(log_event, transport_id, SHARE_CODE_CREATED, user["id"])
     return {
         "id": created.get("id"),
         "code": created["code"],
@@ -190,6 +193,7 @@ async def revoke_share_code(transport_id: str, share_code_id: str, user: dict = 
     )
     if not result.data:
         raise HTTPException(status_code=404, detail="share code not found")
+    await asyncio.to_thread(log_event, transport_id, SHARE_CODE_REVOKED, user["id"])
     return {"revoked": True}
 
 
@@ -228,4 +232,5 @@ async def remove_viewer(transport_id: str, profile_id: str, user: dict = Depends
     removed = await asyncio.to_thread(_remove_viewer, transport_id, profile_id)
     if not removed:
         raise HTTPException(status_code=404, detail="viewer not found")
+    await asyncio.to_thread(log_event, transport_id, VIEWER_REMOVED, user["id"])
     return {"removed": True}

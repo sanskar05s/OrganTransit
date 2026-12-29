@@ -48,6 +48,15 @@ export const api = {
       method: 'PATCH', body: JSON.stringify(details),
     }),
 
+  transportEvents: (transportId, session, limit = 50, before) => {
+    const query = new URLSearchParams({ limit: String(limit) })
+    if (before) query.set('before', String(before))
+    return authedFetch(`/transports/${transportId}/events?${query}`, session)
+  },
+
+  transportSummary: (transportId, session) =>
+    authedFetch(`/transports/${transportId}/summary`, session),
+
   startTransport: (transportId, session) =>
     authedFetch(`/transports/${transportId}/start`, session, { method: 'POST' }),
 

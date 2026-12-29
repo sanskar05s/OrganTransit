@@ -9,6 +9,7 @@ import { AIStatusPanel } from '../components/AIStatusPanel'
 import { SensorChart } from '../components/SensorChart'
 import { TransportMap } from '../components/TransportMap'
 import { FamilyJoinPanel, SharePanel } from '../components/FamilySharing'
+import { TransportSummary, TransportTimeline } from '../components/TransportAnalytics'
 
 const MODES = [
   { value: 'cold', label: 'Cold Storage', range: '2\u00b0C \u2013 8\u00b0C', bounds: [2, 8] },
@@ -462,6 +463,11 @@ export default function Dashboard() {
             <SensorChart readings={readings} />
             <TransportMap reading={latestReading} />
           </div>
+
+          <TransportTimeline transportId={transport.id} />
+          {['active', 'completed', 'aborted'].includes(transport.status) && (
+            <TransportSummary transportId={transport.id} status={transport.status} />
+          )}
 
           {role === 'doctor' && transport.status === 'pending' && (
             <>
