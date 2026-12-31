@@ -1,0 +1,165 @@
+"""Doctor-only access to shared synthetic trips in the single-hospital demo."""
+from datetime import datetime, timezone
+from typing import Literal
+from uuid import UUID
+import secrets
+import string
+
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+import ambulance_db as db
+from ambulance_lifecycle import ACTIONS, OPEN, RESETTABLE, can_transition
+from deps import require_doctor
+from events import log_trip_event
+from sim_clock import transition_fields
+from vitals_sim import COMPLAINTS, SCENARIOS
+
+router = APIRouter(tags=["ambulance"], dependencies=[Depends(require_doctor)])
+Scale = Literal[1, 2, 5, 10]
+
+
+class Body(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+
+class Unit(Body):
+    call_sign: str = Field(pattern=r"^[A-Z0-9-]{2,12}$")
+
+
+class Simulation(Body):
+    scenario: str | None = None
+    time_scale: Scale | None = None
+
+    @field_validator("scenario")
+    @classmethod
+    def valid_scenario(cls, value):
+        if value not in SCENARIOS:
+            raise ValueError("Choose a simulation scenario")
+        return value
+
+
+class Dispatch(Simulation):
+    ambulance_id: UUID
+    scenario: str
+    time_scale: Scale = 1
+    complaint: str
+    age_years: int | None = Field(None, ge=16, le=100)
+    incident_name: str | None = Field(None, max_length=80, pattern=r"^[^\x00-\x1f]+$")
+
+    @field_validator("complaint")
+    @classmethod
+    def valid_complaint(cls, value):
+        if value not in COMPLAINTS:
+            raise ValueError("Choose a complaint preset")
+        return value
+
+
+def next_label(taken):
+    index = 0
+    while True:
+        index += 1
+        n, suffix = index, ""
+        while n:
+            n, digit = divmod(n - 1, 26)
+            suffix = chr(65 + digit) + suffix
+        if "Patient " + suffix not in taken:
+            return "Patient " + suffix
+
+
+@router.post("/ambulance/units", status_code=201)
+def create_unit(body: Unit, user=Depends(require_doctor)):
+    return {"unit": db.execute(db.supabase.table("ambulances").insert({
+        "call_sign": body.call_sign, "created_by": user["id"],
+    }))[0]}
+
+
+@router.get("/ambulance/units")
+def units():
+    return {"units": list(db.pages(db.supabase.table("ambulances").select("*").order("call_sign")))}
+
+
+@router.post("/ambulance/trips", status_code=201)
+def dispatch(body: Dispatch, user=Depends(require_doctor)):
+    unit_id = str(body.ambulance_id)
+    unit = db.one(db.supabase.table("ambulances").select("id").eq("id", unit_id).eq("active", True))
+    if not unit:
+        raise HTTPException(404, "Unit not found")
+    table = db.supabase.table("ambulance_trips")
+    current = list(db.pages(table.select("patient_label,ambulance_id").in_("status", OPEN).order("id")))
+    if any(row["ambulance_id"] == unit_id for row in current):
+        raise HTTPException(409, "Unit already has an open trip")
+    suffix = "".join(secrets.choice(string.ascii_uppercase + string.digits) for _ in range(4))
+    fields = {**body.model_dump(mode="json"), "created_by": user["id"],
+              "code": f"AT-{datetime.now(timezone.utc):%Y%m%d}-{suffix}",
+              "seed": secrets.randbelow(2**31), "age_years": body.age_years or 18 + secrets.randbelow(73),
+              "patient_label": next_label({r["patient_label"] for r in current})}
+    row = db.execute(table.insert(fields))[0]
+    log_trip_event(row["id"], "trip_created", user["id"])
+    return {"trip": row}
+
+
+TRIP_SELECT = "*,unit:ambulances(call_sign),latest:ambulance_latest(*)"
+
+
+@router.get("/ambulance/trips")
+def trips(status: Literal["open", "all"] = "open"):
+    query = db.supabase.table("ambulance_trips").select(TRIP_SELECT)
+    if status == "open":
+        query = query.in_("status", OPEN)
+    return {"trips": list(db.pages(query.order("created_at", desc=True).order("id")))}
+
+
+@router.get("/ambulance/trips/{trip_id}")
+def get_trip(trip_id: str):
+    return {"trip": db.trip_row(trip_id, TRIP_SELECT)}
+
+
+@router.patch("/ambulance/trips/{trip_id}/sim")
+def simulation(trip_id: str, body: Simulation, user=Depends(require_doctor)):
+    trip = db.trip_row(trip_id)
+    if trip["status"] not in ("pending", "paused"):
+        raise HTTPException(409, "Pause before changing the simulation")
+    fields = body.model_dump(exclude_none=True)
+    if not fields:
+        raise HTTPException(422, "Choose a scenario or speed")
+    row = db.change(trip, fields)
+    log_trip_event(trip_id, "scenario_changed", user["id"], fields)
+    return {"trip": row}
+
+
+def transition(trip, action, actor, now):
+    if action == "abort":
+        target = "aborted"
+    else:
+        expected, target = ACTIONS[action]
+        if trip["status"] != expected:
+            raise HTTPException(409, "Action unavailable for this trip")
+    if not can_transition(trip["status"], target):
+        raise HTTPException(409, "Action unavailable for this trip")
+    row = db.change(trip, transition_fields(trip, target, now))
+    log_trip_event(trip["id"], "resumed" if action == "resume" else target if target != "active" else "started", actor)
+    return row
+
+
+def action_handler(action):
+    def apply(trip_id: str, user=Depends(require_doctor)):
+        trip = db.trip_row(trip_id)
+        return {"trip": transition(trip, action, user["id"], datetime.now(timezone.utc))}
+    return apply
+
+
+for action in (*ACTIONS, "abort"):
+    router.add_api_route("/ambulance/trips/{trip_id}/" + action, action_handler(action),
+                         methods=["POST"], name="ambulance_" + action)
+
+
+@router.post("/ambulance/trips/{trip_id}/reset")
+def reset(trip_id: str, user=Depends(require_doctor)):
+    trip = db.trip_row(trip_id)
+    if trip["status"] not in RESETTABLE:
+        raise HTTPException(409, "Cannot reset this trip")
+    new_id = db.execute(db.supabase.rpc("reset_ambulance_trip", {"p_trip": trip_id, "p_actor": user["id"]}))
+    log_trip_event(trip_id, "reset", user["id"], {"new_trip_id": new_id})
+    log_trip_event(new_id, "trip_created", user["id"])
+    return {"trip": db.trip_row(new_id)}

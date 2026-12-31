@@ -17,6 +17,7 @@ from events import router as events_router
 from sharing import router as sharing_router
 from route_api import router as route_router
 from transports import router as transports_router
+from ambulance import router as ambulance_router
 
 logging.getLogger("httpx").setLevel(logging.WARNING)
 
@@ -81,6 +82,7 @@ app.include_router(events_router)
 app.include_router(sharing_router)
 app.include_router(route_router)
 app.include_router(transports_router)
+app.include_router(ambulance_router)
 
 
 @app.get("/health")

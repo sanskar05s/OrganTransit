@@ -46,6 +46,15 @@ FAMILY_EVENT_TYPES = frozenset({
 })
 
 
+def log_trip_event(trip_id, kind, actor_id=None, payload=None):
+    try:
+        supabase.table("ambulance_events").insert({
+            "trip_id": trip_id, "type": kind, "actor_id": actor_id, "payload": payload or {},
+        }).execute()
+    except Exception as exc:
+        logger.warning("Trip event write failed (%s)", type(exc).__name__)
+
+
 def log_event(transport_id: str, event_type: str, actor_id: str | None = None, payload: dict | None = None) -> None:
     """Best-effort append. Payloads and DB exception text are never logged."""
     try:
