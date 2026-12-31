@@ -6,12 +6,17 @@ import secrets
 import string
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 import ambulance_db as db
+from ambulance_presets import INCIDENT_PRESETS, hospital
 from ambulance_lifecycle import ACTIONS, OPEN, RESETTABLE, can_transition
+from config import settings
 from deps import require_doctor
 from events import log_trip_event
+from ors import get_route
+from route_api import _demo_geometry
+from routing import haversine_m
 from sim_clock import transition_fields
 from vitals_sim import COMPLAINTS, SCENARIOS
 
@@ -46,6 +51,18 @@ class Dispatch(Simulation):
     complaint: str
     age_years: int | None = Field(None, ge=16, le=100)
     incident_name: str | None = Field(None, max_length=80, pattern=r"^[^\x00-\x1f]+$")
+    origin_lat: float | None = Field(None, ge=-90, le=90)
+    origin_lng: float | None = Field(None, ge=-180, le=180)
+    dest_lat: float | None = Field(None, ge=-90, le=90)
+    dest_lng: float | None = Field(None, ge=-180, le=180)
+
+    @model_validator(mode="after")
+    def coordinate_pairs(self):
+        if (self.origin_lat is None) != (self.origin_lng is None):
+            raise ValueError("Provide both origin coordinates")
+        if (self.dest_lat is None) != (self.dest_lng is None):
+            raise ValueError("Provide both destination coordinates")
+        return self
 
     @field_validator("complaint")
     @classmethod
@@ -79,6 +96,37 @@ def units():
     return {"units": list(db.pages(db.supabase.table("ambulances").select("*").order("call_sign")))}
 
 
+@router.get("/ambulance/presets")
+def presets():
+    return {"hospital": hospital(), "incident_presets": INCIDENT_PRESETS}
+
+
+def plan_route(trip_id, body):
+    if body.origin_lat is None:
+        return None
+    destination = (body.dest_lat, body.dest_lng)
+    if destination[0] is None:
+        place = hospital()
+        if not place:
+            return None
+        destination = (place["lat"], place["lng"])
+    origin = (body.origin_lat, body.origin_lng)
+    if settings.ors_api_key:
+        route = get_route(origin, destination, settings.ors_api_key)
+        source = "ors"
+    else:
+        geometry = _demo_geometry(origin, destination)
+        distance = sum(haversine_m(a, b) for a, b in zip(geometry, geometry[1:]))
+        route = {"geometry": geometry, "distance_m": distance,
+                 "duration_s": max(1.0, distance / (40_000 / 3600))}
+        source = "demo"
+    return db.execute(db.supabase.table("ambulance_routes").insert({
+        "trip_id": trip_id, "origin_lat": origin[0], "origin_lng": origin[1],
+        "dest_lat": destination[0], "dest_lng": destination[1],
+        "incident_name": body.incident_name, "source": source, **route,
+    }))[0]
+
+
 @router.post("/ambulance/trips", status_code=201)
 def dispatch(body: Dispatch, user=Depends(require_doctor)):
     unit_id = str(body.ambulance_id)
@@ -90,13 +138,43 @@ def dispatch(body: Dispatch, user=Depends(require_doctor)):
     if any(row["ambulance_id"] == unit_id for row in current):
         raise HTTPException(409, "Unit already has an open trip")
     suffix = "".join(secrets.choice(string.ascii_uppercase + string.digits) for _ in range(4))
-    fields = {**body.model_dump(mode="json"), "created_by": user["id"],
+    fields = {**body.model_dump(mode="json", exclude={"origin_lat", "origin_lng", "dest_lat", "dest_lng"}),
+              "created_by": user["id"],
               "code": f"AT-{datetime.now(timezone.utc):%Y%m%d}-{suffix}",
               "seed": secrets.randbelow(2**31), "age_years": body.age_years or 18 + secrets.randbelow(73),
               "patient_label": next_label({r["patient_label"] for r in current})}
     row = db.execute(table.insert(fields))[0]
     log_trip_event(row["id"], "trip_created", user["id"])
-    return {"trip": row}
+    try:
+        route = plan_route(row["id"], body)
+        return {"trip": row, "route": route,
+                "warning": None if route else "Route coordinates have not been provided."}
+    except Exception:
+        return {"trip": row, "route": None, "warning": "Route could not be planned. Retry later."}
+
+
+@router.get("/ambulance/trips/{trip_id}/route")
+def trip_route(trip_id: str):
+    db.trip_row(trip_id)
+    route = db.one(db.history("routes", trip_id))
+    if not route:
+        raise HTTPException(404, "Route not found")
+    return {"route": route}
+
+
+@router.get("/ambulance/trips/{trip_id}/eta")
+def trip_eta(trip_id: str):
+    trip = db.trip_row(trip_id)
+    route = db.one(db.history("routes", trip_id))
+    if not route:
+        return {"status": "no_route", "remaining_m": None, "eta_s": None, "source": None}
+    latest = db.one(db.history("latest", trip_id))
+    if not latest or latest.get("lat") is None or latest.get("lng") is None:
+        return {"status": "no_gps", "remaining_m": None, "eta_s": None, "source": route["source"]}
+    return {"status": "arrived" if trip["status"] == "arrived" else "ok",
+            "remaining_m": latest["remaining_m"], "eta_s": latest["eta_s"],
+            "speed_kmh": latest["speed_kmh"], "updated_at": latest["updated_at"],
+            "source": route["source"]}
 
 
 TRIP_SELECT = "*,unit:ambulances(call_sign),latest:ambulance_latest(*)"

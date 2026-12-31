@@ -8,7 +8,9 @@ import ambulance_db as db
 from ambulance_rules import evaluate, SEVERITIES
 from events import log_trip_event
 from news2 import score
+from route_follower import telemetry
 from sim_clock import sim_elapsed
+from sim_clock import transition_fields
 from vitals_sim import PatientProfile, vitals_at
 
 logger = logging.getLogger(__name__)
@@ -66,13 +68,23 @@ def process_trip(trip, now, cache):
     interventions.extend(list(db.pages(query)))
     values = vitals_at(profile, trip["scenario"], t, [(i["sim_t_s"], i["type"]) for i in interventions])
     result = score(values)
+    route = db.one(db.history("routes", tid))
+    movement = telemetry(route, t, trip["time_scale"]) if route else None
+    arriving = movement is not None and movement["remaining_m"] <= 30
+    if arriving:
+        movement = telemetry(route, route["duration_s"], trip["time_scale"])
     reading = dict(values, trip_id=tid, ts=now.isoformat(), sim_t_s=t, news2=result.total,
                    news2_complete=result.complete, parts=result.parts, level=result.level,
                    lat=None, lng=None, speed_kmh=None, remaining_m=None, eta_s=None)
+    if movement:
+        reading.update({key: movement[key] for key in ("lat", "lng", "speed_kmh", "remaining_m", "eta_s")})
     db.execute(db.supabase.table("ambulance_readings").insert(reading))
     severity = update_alerts(tid, result, values, now)
     db.execute(db.supabase.table("ambulance_latest").upsert(
         dict(reading, updated_at=now.isoformat(), open_alert_severity=severity), on_conflict="trip_id"))
+    if arriving:
+        db.change(trip, transition_fields(trip, "arrived", now))
+        log_trip_event(tid, "arrived")
 
 
 def process_trips(now, cache):

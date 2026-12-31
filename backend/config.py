@@ -19,6 +19,9 @@ class Settings(BaseSettings):
     blynk_upload_interval_s: int = 5
     blynk_poll_interval_s: int = 5
     vitals_interval_s: int = Field(default=2, ge=1)
+    hospital_name: str | None = None
+    hospital_lat: float | None = Field(default=None, ge=-90, le=90)
+    hospital_lng: float | None = Field(default=None, ge=-180, le=180)
 
     @field_validator("supabase_url")
     @classmethod
@@ -42,6 +45,8 @@ class Settings(BaseSettings):
             raise ValueError("prod ALLOWED_ORIGINS must contain only explicit https:// origins")
         if self.blynk_upload_interval_s < 1 or self.blynk_poll_interval_s < self.blynk_upload_interval_s:
             raise ValueError("BLYNK_POLL_INTERVAL_S must be at least BLYNK_UPLOAD_INTERVAL_S")
+        if (self.hospital_lat is None) != (self.hospital_lng is None):
+            raise ValueError("HOSPITAL_LAT and HOSPITAL_LNG must be set together")
         return self
 
 
