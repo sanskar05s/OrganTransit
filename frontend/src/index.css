@@ -1061,6 +1061,31 @@ button {
 .demo-disclaimer { color: var(--text-muted); }
 .module-page .device-warning { margin: 0; }
 .page-loading { padding: 24px; }
+/* ---------- Ambulance detail monitor ---------- */
+.ambulance-detail { gap: 16px; }
+.ambulance-trip-head, .ambulance-list, .ambulance-route-status, .ambulance-vitals, .ecg-panel, .ambulance-trends { padding: 18px; gap: 12px; }
+.ambulance-monitor-grid { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); gap: 16px; }
+.vital-tile-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+.vital-tile { display: grid; gap: 8px; border: 1px solid var(--border); border-radius: 8px; padding: 12px; }
+.vital-tile strong { font-size: 1.45rem; }
+.vital-tile small { font-size: .73rem; color: var(--text-muted); }
+.vital-tile.score-1 { border-color: #d5bd4d; }
+.vital-tile.score-2 { border-color: #ff9838; }
+.vital-tile.score-3 { border-color: var(--red); }
+.news2-total { font-weight: bold; font-size: 1.1rem; }
+.news2-total.level-high, .alert-critical { color: var(--red); }
+.news2-total.level-medium, .alert-urgent { color: #ff9838; }
+.alert-attention { color: #d5bd4d; }
+.ecg-panel canvas { width: 100%; max-width: 100%; background: #071d1b; border-radius: 8px; }
+.ambulance-chart { height: 300px; }
+.vitals-delta { display: flex; flex-wrap: wrap; gap: 12px; color: var(--text-muted); }
+.ambulance-list p { border-bottom: 1px solid var(--border); padding: 6px 0; }
+.ambulance-map { display: grid; gap: 12px; }
+.ambulance-route-status { display: grid; }
+@media (max-width: 950px) {
+  .ambulance-monitor-grid { grid-template-columns: 1fr; }
+  .vital-tile-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 @media (max-width: 700px) {
   .module-page { padding: 16px; }
   .dashboard-header { padding: 14px 16px; }

@@ -78,6 +78,13 @@ export const api = {
   ambulancePresets: (session) => authedFetch('/ambulance/presets', session),
   ambulanceTrips: (session) => authedFetch('/ambulance/trips?status=open', session),
   ambulanceTrip: (id, session) => authedFetch(`/ambulance/trips/${id}`, session),
+  ambulanceRoute: (id, session) => authedFetch(`/ambulance/trips/${id}/route`, session),
+  ambulanceEta: (id, session) => authedFetch(`/ambulance/trips/${id}/eta`, session),
+  ambulanceReadings: (id, session) => authedFetch(`/ambulance/trips/${id}/readings`, session),
+  ambulanceAlerts: (id, session) => authedFetch(`/ambulance/trips/${id}/alerts`, session),
+  ambulanceInterventions: (id, session) => authedFetch(`/ambulance/trips/${id}/interventions`, session),
+  ambulanceEvents: (id, session, before) =>
+    authedFetch(`/ambulance/trips/${id}/events?limit=50${before ? `&before=${before}` : ''}`, session),
   createAmbulanceUnit: (session, callSign) =>
     authedFetch('/ambulance/units', session, { method: 'POST', body: JSON.stringify({ call_sign: callSign }) }),
   dispatchAmbulance: (session, fields) =>

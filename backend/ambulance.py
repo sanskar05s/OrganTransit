@@ -1,11 +1,11 @@
 """Doctor-only access to shared synthetic trips in the single-hospital demo."""
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Literal
 from uuid import UUID
 import secrets
 import string
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 import ambulance_db as db
@@ -175,6 +175,68 @@ def trip_eta(trip_id: str):
             "remaining_m": latest["remaining_m"], "eta_s": latest["eta_s"],
             "speed_kmh": latest["speed_kmh"], "updated_at": latest["updated_at"],
             "source": route["source"]}
+
+
+MEAN_FIELDS = ("hr", "spo2", "sbp", "dbp", "rr", "temp_c")
+CONSCIOUSNESS_ORDER = {"A": 0, "C": 1, "V": 2, "P": 3, "U": 4}
+
+
+def bucket_readings(rows, start, end, max_points):
+    width = max((end - start).total_seconds() / max_points, 0.001)
+    buckets = {}
+    for row in rows:
+        when = datetime.fromisoformat(row["ts"].replace("Z", "+00:00"))
+        index = min(max_points - 1, max(0, int((when - start).total_seconds() / width)))
+        buckets.setdefault(index, []).append(row)
+    output = []
+    for index, group in sorted(buckets.items()):
+        item = {"ts": (start + timedelta(seconds=index * width)).isoformat(), "count": len(group)}
+        for field in MEAN_FIELDS:
+            values = [row[field] for row in group if row.get(field) is not None]
+            item[field] = round(sum(values) / len(values), 2) if values else None
+        scores = [row["news2"] for row in group if row.get("news2") is not None]
+        item["news2"] = max(scores) if scores else None
+        consciousness = [row["consciousness"] for row in group if row.get("consciousness") in CONSCIOUSNESS_ORDER]
+        item["consciousness"] = max(consciousness, key=CONSCIOUSNESS_ORDER.get) if consciousness else None
+        item["rhythm"] = next((row["rhythm"] for row in reversed(group) if row.get("rhythm") is not None), None)
+        output.append(item)
+    return output
+
+
+@router.get("/ambulance/trips/{trip_id}/readings")
+def trip_readings(trip_id: str, from_ts: datetime | None = Query(None, alias="from"),
+                  to_ts: datetime | None = Query(None, alias="to"),
+                  max_points: int = Query(300, ge=10, le=1000)):
+    db.trip_row(trip_id)
+    end = to_ts or datetime.now(timezone.utc)
+    start = from_ts or end - timedelta(minutes=15)
+    if end.tzinfo is None or start.tzinfo is None or start > end:
+        raise HTTPException(422, "Use ordered timestamps with time zones")
+    query = db.history("readings", trip_id).gte("ts", start.isoformat()).lte("ts", end.isoformat())
+    rows = list(db.pages(query.order("ts").order("id")))
+    return {"readings": bucket_readings(rows, start, end, max_points), "raw_count": len(rows),
+            "from": start.isoformat(), "to": end.isoformat()}
+
+
+@router.get("/ambulance/trips/{trip_id}/alerts")
+def trip_alerts(trip_id: str):
+    db.trip_row(trip_id)
+    return {"alerts": list(db.pages(db.history("alerts", trip_id).order("id", desc=True)))}
+
+
+@router.get("/ambulance/trips/{trip_id}/interventions")
+def trip_interventions(trip_id: str):
+    db.trip_row(trip_id)
+    return {"interventions": list(db.pages(db.history("interventions", trip_id).order("id", desc=True)))}
+
+
+@router.get("/ambulance/trips/{trip_id}/events")
+def trip_events(trip_id: str, limit: int = Query(50, ge=1, le=200), before: int | None = None):
+    db.trip_row(trip_id)
+    query = db.history("events", trip_id).order("id", desc=True)
+    if before is not None:
+        query = query.lt("id", before)
+    return {"events": db.execute(query.limit(limit), read=True)}
 
 
 TRIP_SELECT = "*,unit:ambulances(call_sign),latest:ambulance_latest(*)"
