@@ -153,7 +153,7 @@ export default function AmbulanceOverview() {
     })
   }
   const visible = useMemo(() => trips.filter((row) => filter !== 'active' || row.status === 'active')
-    .sort((a, b) => (LEVEL_ORDER[latestOf(b)?.level] || 0) - (LEVEL_ORDER[latestOf(a)?.level] || 0)
+    .sort((a, b) => (LEVEL_ORDER[latestOf(b)?.level] ?? 0) - (LEVEL_ORDER[latestOf(a)?.level] ?? 0)
       || (latestOf(a)?.eta_s ?? Infinity) - (latestOf(b)?.eta_s ?? Infinity)), [trips, filter])
 
   return <div className="dashboard-screen">

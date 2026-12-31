@@ -52,7 +52,8 @@ def exists_in_schema(kind: str, name: str, schema: str) -> bool:
 
 
 def main() -> int:
-    schema = uncomment(SCHEMA.read_text(encoding="utf-8"))
+    baseline = SCHEMA.read_text(encoding="utf-8")
+    schema = uncomment(baseline)
     migrations = sorted(MIGRATIONS.glob("*.sql"))
     failures: list[str] = []
     checked = 0
@@ -66,6 +67,8 @@ def main() -> int:
             checked += 1
             if not exists_in_schema(kind, name, schema):
                 failures.append(f"{path.name}: missing {kind} {name} from schema.sql")
+        if path.name.startswith(("0011_", "0012_")) and path.read_text(encoding="utf-8").strip() not in baseline:
+            failures.append(f"{path.name}: SQL block differs from schema.sql")
     if failures:
         print("Migration/schema mirror mismatches:")
         print("\n".join(failures))

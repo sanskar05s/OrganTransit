@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from time import perf_counter
 from uuid import uuid4
 
@@ -45,6 +45,21 @@ def test_same_clock_produces_same_vitals(fleet, trip):
     second = fleet[1]["ambulance_readings"][1]
     for field in ("hr", "spo2", "sbp", "dbp", "rr", "temp_c", "rhythm", "news2"):
         assert first[field] == second[field]
+
+
+def test_ten_trips_for_sixty_simulated_seconds(fleet, trip):
+    store = fleet[1]
+    trip.update(status="active", active_since=NOW.isoformat(), time_scale=1)
+    store["ambulance_trips"].extend({**trip, "id": str(uuid4())} for _ in range(9))
+    cache = {}
+    timings = []
+    for second in range(0, 60, 2):
+        began = perf_counter()
+        worker.process_trips(NOW + timedelta(seconds=second), cache)
+        timings.append(perf_counter() - began)
+    assert len(store["ambulance_readings"]) == 300
+    print(f"10-trip cycle: mean={sum(timings) / len(timings):.3f}s max={max(timings):.3f}s")
+    assert max(timings) < 0.5
 
 
 def test_link_events_and_freeze(fleet, trip):

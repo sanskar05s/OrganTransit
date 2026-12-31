@@ -13,7 +13,7 @@ function valueOf(reading, key) {
 }
 
 export function Vitals({ reading }) {
-  return <section className="panel ambulance-vitals"><h2>Current vitals</h2>
+  return <section className="panel ambulance-vitals"><h2>Simulated current vitals</h2>
     <div className="vital-tile-grid">{TILES.map(([key, title, unit, scoreKey]) => {
       const value = valueOf(reading, key)
       const points = scoreKey ? reading?.parts?.[scoreKey] : null

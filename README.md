@@ -9,6 +9,7 @@ ESP32 v2 -> Blynk Cloud -> FastAPI worker -> Supabase
                                   ^              |
 React dashboard <-> FastAPI API  |              +-> Realtime -> dashboard
 React dashboard -------------------------------> Supabase Auth / permitted reads
+Synthetic ambulance trips -> leased FastAPI worker -> Supabase -> doctor dashboard
 ```
 
 The ESP32 publishes valid sensor datastreams to Blynk. The worker reads configured datastreams, applies sensor-health and alert rules, and stores readings. Simulated transports use the same worker processing path without an ESP32 or Blynk token. Browser writes, AI requests, route requests, and CSV exports go through FastAPI. Browser reads and Realtime subscriptions use Supabase with the signed-in user's permissions.
@@ -20,7 +21,8 @@ The ESP32 publishes valid sensor datastreams to Blynk. The worker reads configur
 - Family share codes bound to two normalized email addresses, limited to two uses/viewers, with doctor revoke/remove controls.
 - Transport details, route/ETA, CSV export, AI chat/status/alert explanations, charts, gauges, and map.
 - Firmware v1 and v2 source in `firmware/`; v2 bench behavior has **not been verified on hardware**.
-- Ambulance monitoring, clinical handover, PDF reports, offline buffering, and production deployment are not part of the verified current scope.
+- Synthetic ambulance trips: doctor-only fleet overview, lifecycle and crew console, NEWS2, simulated ECG, routes, alerts, summary and CSV export. These are implemented but have not been checked in a browser or against the live database.
+- Family and visitors can use an isolated, stateless ambulance vitals demo. Clinical AI handover, PDF reports, offline buffering, and production deployment are not part of the current scope.
 
 ## Requirements
 
@@ -44,6 +46,8 @@ For a new project, run `supabase/schema.sql` once. For an existing database, app
 | `0008_sensor_health.sql` | Sensor-health JSON state | Check `transports.sensor_health`. |
 | `0009_routes.sql` | Saved route geometry and terminal write guard | Check `transport_routes`, its guard trigger, SELECT policies, and Realtime membership. |
 | `0010_reading_extras.sql` | Peak acceleration, speed, GPS validity and device-status fields | Check the four added `sensor_readings` columns. |
+| `0011_ambulance_core.sql` | Synthetic ambulance tables, lifecycle, RLS and Realtime | Review and apply only after earlier migrations; confirm seven tables and the lifecycle trigger. |
+| `0012_ambulance_routes.sql` | Ambulance routes and terminal write guard | Apply after 0011; confirm route table, doctor policy and trigger. |
 
 Migration SQL is in `supabase/migrations/`. Verify the exact objects and policy expectations before applying any migration. `supabase/migrations/README.md` contains lifecycle checks; run `python scripts/check_migrations.py` to check migration object names against the full baseline.
 
@@ -86,6 +90,8 @@ npm run dev
 
 Open `http://localhost:5173`. The API liveness endpoint is `/health`; `/health/deep` performs a database check and is rate limited. For a no-hardware demo, create a **Simulated demo** transport and start it while the worker runs.
 
+After migrations 0011 and 0012 are reviewed and applied, doctors can use Home → Ambulance Monitoring to create units and dispatch synthetic trips. The worker produces one reading per active trip every `VITALS_INTERVAL_S` seconds. Enter manual origin/destination coordinates for a route; without ORS, the route is explicitly labelled as a demo. Family accounts see only the separate, stateless interactive ambulance demo.
+
 ## Environment variables
 
 Templates are `backend/.env.example` and `frontend/.env.example`. Keep values local; names and purposes are:
@@ -103,6 +109,8 @@ Templates are `backend/.env.example` and `frontend/.env.example`. Keep values lo
 | `BLYNK_BACKEND_PROFILE` | Backend | Profile metadata slug selected by the backend. |
 | `BLYNK_UPLOAD_INTERVAL_S` | Backend/firmware config | Upload interval in seconds. |
 | `BLYNK_POLL_INTERVAL_S` | Backend | Worker poll interval; cannot be below upload interval. |
+| `VITALS_INTERVAL_S` | Worker | Ambulance reading interval, default 2 seconds. |
+| `HOSPITAL_NAME`, `HOSPITAL_LAT`, `HOSPITAL_LNG` | Backend | Optional public hospital destination. Both coordinates must be provided together; manual destination coordinates can be entered at dispatch. |
 | `BLYNK_TOKEN_BENCH`, `BLYNK_TOKEN_DEMO`, `BLYNK_TOKEN_SPARE` | Backend environment only | Profile credentials, when configured. Never put these in frontend env. |
 | `SIMULATE_SENSOR_FAULTS` | Worker | `true` enables simulated fault phases for testing. |
 | `VITE_SUPABASE_URL` | Frontend build/runtime | Public Supabase project URL. |
