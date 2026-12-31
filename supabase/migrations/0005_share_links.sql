@@ -13,17 +13,8 @@ update public.transport_share_codes set id = gen_random_uuid() where id is null;
 alter table public.transport_share_codes alter column id set default gen_random_uuid();
 alter table public.transport_share_codes alter column id set not null;
 
-do $$
-begin
-  if not exists (
-    select 1 from pg_indexes
-    where schemaname = 'public' and tablename = 'transport_share_codes'
-      and indexdef ilike '% unique %' and indexdef ilike '%(id)%'
-  ) then
-    create unique index transport_share_codes_id_uidx on public.transport_share_codes (id);
-  end if;
-end;
-$$;
+create unique index if not exists transport_share_codes_id_uidx
+  on public.transport_share_codes (id);
 create index if not exists idx_transport_share_codes_transport
   on public.transport_share_codes (transport_id);
 
@@ -65,11 +56,16 @@ create policy share_codes_select_doctor on public.transport_share_codes for sele
     where t.id = transport_share_codes.transport_id and t.doctor_id = auth.uid()
   ));
 
+alter table public.transport_share_codes enable row level security;
+revoke all on public.transport_share_codes from anon;
+revoke insert, update, delete, truncate, references, trigger, maintain
+  on public.transport_share_codes from authenticated;
+
 create or replace function public.redeem_share_code(p_code text, p_profile uuid, p_email text)
 returns uuid
 language plpgsql
 security definer
-set search_path = public
+set search_path = public, pg_temp
 as $$
 declare
   v_code public.transport_share_codes%rowtype;
@@ -83,7 +79,10 @@ begin
     and revoked_at is null
     and expires_at > now()
     and use_count < max_uses
-    and lower(btrim(p_email)) = any(allowed_emails)
+    and exists (
+      select 1 from unnest(allowed_emails) e
+      where lower(btrim(e)) = lower(btrim(p_email))
+    )
   for update;
 
   if not found then
@@ -120,19 +119,22 @@ begin
   if v_inserted = 1 then
     update public.transport_share_codes
     set use_count = use_count + 1
-    where code = p_code;
+    where id = v_code.id;
   end if;
 
   return v_code.transport_id;
-exception
-  when others then
-    raise exception 'invalid code';
 end;
 $$;
 
 revoke all on function public.redeem_share_code(text, uuid, text) from public, anon, authenticated;
 grant execute on function public.redeem_share_code(text, uuid, text) to service_role;
-revoke execute on function public.join_transport(text) from public, anon, authenticated;
+do $$
+begin
+  if to_regprocedure('public.join_transport(text)') is not null then
+    revoke execute on function public.join_transport(text) from public, anon, authenticated;
+  end if;
+end;
+$$;
 
 grant select, insert, update, delete on public.transport_share_codes to service_role;
 grant select, insert, delete on public.transport_viewers to service_role;

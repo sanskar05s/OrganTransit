@@ -1,0 +1,44 @@
+{
+  "schema_version": 1,
+  "profiles": [
+    {
+      "slug": "bench",
+      "label": "REPLACE: bench account",
+      "purpose": "bench",
+      "enabled": true,
+      "server": "blynk.cloud",
+      "template_id": "REPLACE_TEMPLATE_ID",
+      "template_name": "OrganTransit",
+      "device_name": "REPLACE_DEVICE_NAME",
+      "pin_map_version": 1,
+      "console_message_limit": 100000,
+      "token_env": "BLYNK_TOKEN_BENCH"
+    },
+    {
+      "slug": "demo",
+      "label": "REPLACE: demo account",
+      "purpose": "demo",
+      "enabled": false,
+      "server": "blynk.cloud",
+      "template_id": "REPLACE_TEMPLATE_ID",
+      "template_name": "OrganTransit",
+      "device_name": "REPLACE_DEVICE_NAME",
+      "pin_map_version": 1,
+      "console_message_limit": 100000,
+      "token_env": "BLYNK_TOKEN_DEMO"
+    },
+    {
+      "slug": "spare",
+      "label": "REPLACE: spare account",
+      "purpose": "spare",
+      "enabled": false,
+      "server": "blynk.cloud",
+      "template_id": "REPLACE_TEMPLATE_ID",
+      "template_name": "OrganTransit",
+      "device_name": "REPLACE_DEVICE_NAME",
+      "pin_map_version": 1,
+      "console_message_limit": 100000,
+      "token_env": "BLYNK_TOKEN_SPARE"
+    }
+  ]
+}

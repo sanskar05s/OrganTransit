@@ -3,18 +3,27 @@ import asyncio
 from datetime import datetime, timezone
 import math
 
+import httpx
 from fastapi import APIRouter, Depends, HTTPException
+from postgrest import APIError as PostgrestAPIError
 from pydantic import BaseModel, Field, model_validator
 
 from ai import _load_access
 from config import settings
-from deps import get_current_user, require_doctor_for_transport
+from deps import _read_with_retry, get_current_user, require_doctor_for_transport
 from events import ROUTE_SET, log_event
 from ors import get_route
 from routing import calculate_eta, haversine_m
 from supabase_client import supabase
 
 router = APIRouter(prefix="/transports", tags=["routes"])
+
+
+def _database_read(operation):
+    try:
+        return _read_with_retry(operation)
+    except (httpx.TransportError, PostgrestAPIError):
+        raise HTTPException(status_code=503, detail="database temporarily unavailable") from None
 
 
 class RouteBody(BaseModel):
@@ -41,20 +50,21 @@ def _valid_gps(row: dict) -> bool:
 
 
 def _transport_row(transport_id: str):
-    result = (supabase.table("transports").select("id,doctor_id,status,source_type")
-              .eq("id", transport_id).execute())
+    result = _database_read(lambda: (supabase.table("transports").select("id,doctor_id,status,source_type")
+                                     .eq("id", transport_id).execute()))
     return result.data[0] if result.data else None
 
 
 def _read_route(transport_id: str):
-    result = (supabase.table("transport_routes").select("*")
-              .eq("transport_id", transport_id).execute())
+    result = _database_read(lambda: (supabase.table("transport_routes").select("*")
+                                     .eq("transport_id", transport_id).execute()))
     return result.data[0] if result.data else None
 
 
 def _read_gps(transport_id: str, limit: int = 100):
-    result = (supabase.table("sensor_readings").select("ts,lat,lng")
-              .eq("transport_id", transport_id).order("ts", desc=True).limit(limit).execute())
+    result = _database_read(lambda: (supabase.table("sensor_readings").select("ts,lat,lng")
+                                     .eq("transport_id", transport_id).order("ts", desc=True)
+                                     .limit(limit).execute()))
     return list(result.data or [])
 
 

@@ -8,6 +8,15 @@ from poller import resolve_pins
 from routing import point_along_polyline
 
 
+def _distance_km(first: tuple[float, float], second: tuple[float, float]) -> float:
+    radius_km = 6371.0088
+    lat1, lng1 = map(math.radians, first)
+    lat2, lng2 = map(math.radians, second)
+    dlat, dlng = lat2 - lat1, lng2 - lng1
+    a = math.sin(dlat / 2) ** 2 + math.cos(lat1) * math.cos(lat2) * math.sin(dlng / 2) ** 2
+    return 2 * radius_km * math.asin(min(1.0, math.sqrt(a)))
+
+
 @dataclass
 class ReadingResult:
     values: dict
@@ -47,6 +56,7 @@ class SimulatedSource:
         self.seed, self.mode, self.started_at = str(seed), mode, started_at
         self.faults = faults
         self.route = route
+        self.upload_sequence = 0
 
     def read(self, now=None) -> ReadingResult:
         current = now or datetime.now(timezone.utc)
@@ -90,6 +100,7 @@ class SimulatedSource:
         if route_start and len(route_geometry) >= 2:
             elapsed = max(0.0, (current - route_start).total_seconds())
             lat, lng = point_along_polyline(route_geometry, (40_000 / 3600) * elapsed)
+            future = point_along_polyline(route_geometry, (40_000 / 3600) * (elapsed + 1))
         else:
             route_progress = tick / 120.0
             route_index = int(route_progress) % len(self.ROUTE)
@@ -98,11 +109,29 @@ class SimulatedSource:
             end_point = self.ROUTE[(route_index + 1) % len(self.ROUTE)]
             lat = start_point[0] + (end_point[0] - start_point[0]) * fraction
             lng = start_point[1] + (end_point[1] - start_point[1]) * fraction
-        if self.faults and 103 <= phase < 123:
-            lat = lng = 0.0
+            next_progress = (tick + 1) / 120.0
+            next_index = int(next_progress) % len(self.ROUTE)
+            next_fraction = next_progress - int(next_progress)
+            next_start, next_end = self.ROUTE[next_index], self.ROUTE[(next_index + 1) % len(self.ROUTE)]
+            future = (next_start[0] + (next_end[0] - next_start[0]) * next_fraction,
+                      next_start[1] + (next_end[1] - next_start[1]) * next_fraction)
+        gps_valid = not (self.faults and 103 <= phase < 123)
+        if not gps_valid:
+            lat = lng = None
+        magnitude = math.sqrt(ax * ax + ay * ay + az * az)
+        temp_hum_ok = temp is not None and hum is not None
+        motion_ok = all(value is not None for value in (ax, ay, az, tilt))
+        lid_ok = ldr is not None
+        dev_status = (int(temp_hum_ok) | (int(motion_ok) << 1) | (int(gps_valid) << 2) | (int(lid_ok) << 3))
+        speed_kmh = round(_distance_km((lat, lng), future) * 3600, 2) if gps_valid else None
+        upload_seq = self.upload_sequence
+        self.upload_sequence += 1
         values = {"temp": round(temp, 2) if temp is not None else None, "hum": hum,
                   "ax": round(ax, 2), "ay": ay, "az": az, "ldr": ldr,
-                  "tilt": tilt, "lat": lat, "lng": lng}
+                  "tilt": tilt, "lat": lat, "lng": lng,
+                  "peak_g": round(magnitude, 3), "gps_valid": gps_valid,
+                  "speed_kmh": speed_kmh, "dev_status": dev_status,
+                  "fw_version": 200, "upload_seq": upload_seq}
         return ReadingResult(values, True)
 
 

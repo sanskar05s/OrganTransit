@@ -4,6 +4,7 @@ import re
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+import pytest
 
 import deps
 import events
@@ -68,7 +69,16 @@ class DB:
     def rpc(self, name, args):
         self.rpc_args = (name, args)
         if self.rpc_error:
+            if isinstance(self.rpc_error, BaseException):
+                raise self.rpc_error
             raise RuntimeError(self.rpc_error)
+        if name == "redeem_share_code":
+            stored = next((row for row in self.tables["transport_share_codes"]
+                           if row.get("code") == args.get("p_code")), None)
+            if stored and stored.get("allowed_emails"):
+                allowed = {str(email).strip().lower() for email in stored["allowed_emails"]}
+                if str(args.get("p_email", "")).strip().lower() not in allowed:
+                    raise RuntimeError("invalid code")
         return SimpleNamespace(execute=lambda: SimpleNamespace(data=self.rpc_data))
 
 
@@ -135,6 +145,70 @@ def test_family_redeems_normalized_code_using_verified_account_email(monkeypatch
     assert db.tables["transport_events"][-1]["type"] == events.VIEWER_JOINED
 
 
+def test_mixed_case_saved_allowlist_redeems_for_case_variant_account(monkeypatch):
+    client, db = client_for(monkeypatch, family("one@example.test"))
+    db.tables["transport_share_codes"].append({
+        "code": "ABCD1234", "allowed_emails": [" One@Example.Test ", "two@example.test"],
+    })
+    response = client.post("/transports/join", json={"code": "ABCD1234"})
+    assert response.status_code == 200
+    assert db.rpc_args[1]["p_email"] == "one@example.test"
+
+
+def test_join_rejects_email_in_request_body_and_uses_verified_identity(monkeypatch):
+    client, db = client_for(monkeypatch, family("verified@example.test"))
+    response = client.post("/transports/join", json={"code": "ABCD1234", "email": "other@example.test"})
+    assert response.status_code == 422
+    assert db.rpc_args is None
+    allowed = client.post("/transports/join", json={"code": "ABCD1234"})
+    assert allowed.status_code == 200
+    assert db.rpc_args[1]["p_email"] == "verified@example.test"
+
+
+@pytest.mark.parametrize("emails", [
+    ["one@example.test", "ONE@example.test"],
+    ["one@example.test"],
+    ["one@example.test", "two@example.test", "three@example.test"],
+])
+def test_share_code_requires_two_distinct_addresses(monkeypatch, emails):
+    client, _db = client_for(monkeypatch, doctor())
+    assert client.post("/transports/t1/share-codes", json={"allowed_emails": emails}).status_code == 422
+
+
+def test_unexpected_redemption_database_error_returns_generic_500_and_logs_code(monkeypatch, caplog):
+    client, db = client_for(monkeypatch, family())
+    class DatabaseError(RuntimeError):
+        code = "XX000"
+        message = "internal error with sensitive request details"
+    db.rpc_error = DatabaseError("internal error with sensitive request details")
+    with caplog.at_level("ERROR", logger="sharing"):
+        response = client.post("/transports/join", json={"code": "ABCD1234"})
+    assert response.status_code == 500
+    assert response.json() == {"detail": "Could not redeem code"}
+    assert "XX000" in caplog.text
+    assert "sensitive request details" not in caplog.text
+
+
+def test_redeem_migration_and_schema_are_safe_and_keep_signature():
+    from pathlib import Path
+    migration = Path(__file__).parents[2] / "supabase/migrations/0005_share_links.sql"
+    schema = Path(__file__).parents[2] / "supabase/schema.sql"
+    for path in (migration, schema):
+        sql = path.read_text(encoding="utf-8").lower()
+        assert "enable row level security" in sql
+        assert "revoke insert, update, delete, truncate, references, trigger, maintain" in sql
+        assert "to_regprocedure('public.join_transport(text)')" in sql
+        assert "set search_path = public, pg_temp" in sql
+        assert "exception when others" not in sql
+        assert "where id = v_code.id" in sql
+        assert "returns uuid" in sql
+        assert "p_code text" in sql and "p_profile uuid" in sql and "p_email text" in sql
+        assert not re.search(r"\bdrop\s+(table|column)\b", sql)
+    migration_sql = migration.read_text(encoding="utf-8").lower()
+    assert migration_sql.lstrip().startswith("begin;")
+    assert migration_sql.rstrip().endswith("commit;")
+
+
 def test_join_is_family_only_and_invalid_redemptions_are_generic(monkeypatch):
     doctor_client, _db = client_for(monkeypatch, doctor())
     assert doctor_client.post("/transports/join", json={"code": "bad"}).status_code == 403
@@ -145,7 +219,7 @@ def test_join_is_family_only_and_invalid_redemptions_are_generic(monkeypatch):
     assert response.json()["detail"] == "Invalid or expired code"
 
     invalid, db = client_for(monkeypatch, family())
-    db.rpc_error = "expired/revoked/not-allowlisted"
+    db.rpc_error = "invalid code"
     response = invalid.post("/transports/join", json={"code": "bad"})
     assert response.status_code == 400
     assert response.json()["detail"] == "Invalid or expired code"
@@ -154,7 +228,7 @@ def test_join_is_family_only_and_invalid_redemptions_are_generic(monkeypatch):
 def test_join_rate_limit_is_five_per_minute(monkeypatch):
     sharing._join_attempts.clear()
     client, db = client_for(monkeypatch, family())
-    db.rpc_error = "invalid"
+    db.rpc_error = "invalid code"
     for _ in range(5):
         assert client.post("/transports/join", json={"code": "bad"}).status_code == 400
     assert client.post("/transports/join", json={"code": "bad"}).status_code == 429

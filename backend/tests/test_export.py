@@ -98,7 +98,7 @@ def test_empty_export_has_headers_only_and_safe_filename(monkeypatch):
     assert response.status_code == 200
     assert list(csv.reader(StringIO(response.text))) == [[
         "Timestamp", "Temperature(C)", "Humidity(%)", "AccX(g)", "AccY(g)", "AccZ(g)",
-        "Angle(deg)", "Latitude", "Longitude", "LDR", "Alert",
+        "Angle(deg)", "Latitude", "Longitude", "LDR", "Alert", "PeakG(g)", "Speed(km/h)",
     ]]
     assert response.headers["x-csv-has-data"] == "false"
     assert response.headers["content-type"] == "text/csv; charset=utf-8"

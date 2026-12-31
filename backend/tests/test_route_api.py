@@ -1,8 +1,10 @@
 import asyncio
 from types import SimpleNamespace
 
+import httpx
 import pytest
 from fastapi import HTTPException
+from postgrest import APIError as PostgrestAPIError
 
 import route_api
 from fastapi.testclient import TestClient
@@ -133,4 +135,68 @@ def test_route_put_cors_preflight_is_allowed():
     assert response.status_code == 200
     assert response.headers["access-control-allow-origin"] == "http://localhost:5173"
     assert "PUT" in response.headers["access-control-allow-methods"]
+
+
+def test_route_database_read_retries_a_dropped_connection():
+    calls = 0
+    expected = object()
+
+    def read():
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise httpx.RemoteProtocolError("Server disconnected")
+        return expected
+
+    assert route_api._database_read(read) is expected
+    assert calls == 2
+
+
+def test_route_database_read_returns_503_after_retries_fail():
+    calls = 0
+
+    def read():
+        nonlocal calls
+        calls += 1
+        raise httpx.RemoteProtocolError("Server disconnected")
+
+    with pytest.raises(HTTPException) as error:
+        route_api._database_read(read)
+    assert error.value.status_code == 503
+    assert error.value.detail == "database temporarily unavailable"
+    assert calls == 3
+
+
+def test_route_database_read_maps_gateway_api_error_to_503():
+    failure = PostgrestAPIError({
+        "message": "JSON could not be generated",
+        "code": 400,
+        "hint": "Refer to full message for details",
+        "details": "Cloudflare returned an invalid upstream response",
+    })
+
+    with pytest.raises(HTTPException) as error:
+        route_api._database_read(lambda: (_ for _ in ()).throw(failure))
+    assert error.value.status_code == 503
+
+
+def test_route_read_failure_has_cors_header_and_service_unavailable(monkeypatch):
+    from deps import get_current_user
+
+    monkeypatch.setattr(route_api, "_load_access", lambda *_args: None)
+    monkeypatch.setattr(
+        route_api,
+        "_read_with_retry",
+        lambda _operation: (_ for _ in ()).throw(httpx.RemoteProtocolError("Server disconnected")),
+    )
+    app.dependency_overrides[get_current_user] = lambda: {"id": "doctor-1", "role": "doctor"}
+    try:
+        response = TestClient(app).get(
+            "/transports/t1/route",
+            headers={"Origin": "http://localhost:5173"},
+        )
+    finally:
+        app.dependency_overrides.pop(get_current_user, None)
+    assert response.status_code == 503
+    assert response.headers["access-control-allow-origin"] == "http://localhost:5173"
 

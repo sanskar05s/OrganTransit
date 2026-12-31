@@ -1,11 +1,13 @@
 import re
 import asyncio
 
+import httpx
 from fastapi import APIRouter, Depends, HTTPException
+from postgrest import APIError as PostgrestAPIError
 from pydantic import BaseModel, Field, field_validator
 
 from supabase_client import supabase
-from deps import require_doctor, require_doctor_for_transport
+from deps import _read_with_retry, require_doctor, require_doctor_for_transport
 from blynk import blynk_set
 from events import MODE_CHANGED, SYSTEM_TOGGLED, log_event
 from lifecycle import raise_lifecycle_conflict
@@ -16,12 +18,15 @@ MODE_TO_BLYNK_VALUE = {"cold": 0, "perfusion": 1, "demo": 2}
 
 
 def _get_secrets(transport_id: str):
-    row = (
-        supabase.table("transport_secrets")
-        .select("blynk_auth_token, blynk_pin_map")
-        .eq("transport_id", transport_id)
-        .execute()
-    )
+    try:
+        row = _read_with_retry(lambda: (
+            supabase.table("transport_secrets")
+            .select("blynk_auth_token, blynk_pin_map")
+            .eq("transport_id", transport_id)
+            .execute()
+        ))
+    except (httpx.TransportError, PostgrestAPIError):
+        raise HTTPException(status_code=503, detail="database temporarily unavailable") from None
     return row.data[0] if row.data else None
 
 

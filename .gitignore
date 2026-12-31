@@ -7,8 +7,10 @@
 !.env.example
 **/secrets.h
 firmware/**/secrets.h
+firmware/**/certs.h
 *.pem
 *.key
+backend/blynk_profiles.json
 
 # ==============================
 # Local-only files

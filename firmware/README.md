@@ -42,3 +42,11 @@
 | Demo (2) | 25–30°C |
 
 Other firmware alert thresholds: acceleration magnitude greater than 1.5g, tilt angle greater than 45°, and LDR average below 2000 for box open. Sensor sampling is scheduled every 3 seconds; LDR takes three samples with a 2ms gap. The buzzer toggles every 200ms while an alert is active.
+
+## Firmware v2 (Step 2.8)
+
+`v2/v2.ino` is the new batch-uplink sketch; `v1/v1.ino` is retained unchanged. V2 uploads valid datastream fields as one HTTPS batch every 5 seconds, keeps V8/V9 for control, samples MPU6050 acceleration at 50 Hz, and reports GPS validity, GPS speed, sensor status, firmware version, and upload-attempt sequence. Polling is also configured for 5 seconds in the backend and must not be faster than the firmware upload interval.
+
+**OrganTransit is an educational prototype. It runs on bench sensors and synthetic data. It must never be used for a real organ transport, for clinical decisions, or for any life-critical reliance. The Blynk Terms of Service list life-support applications, devices and systems as unauthorised uses.**
+
+Use the pin table, setup and bench checklist in [v2/README.md](v2/README.md). Copy `v2/secrets.example.h` to a local `v2/secrets.h`. A verified TLS build also requires a locally created `v2/certs.h`; the committed certificate example intentionally fails compilation. `BENCH_INSECURE_TLS` is for the reviewed bench test on a trusted network only and emits a boot warning.

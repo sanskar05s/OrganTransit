@@ -15,6 +15,9 @@ class Settings(BaseSettings):
     allowed_origins: Annotated[list[str], NoDecode] = ["http://localhost:5173"]
     env: str = "dev"
     run_poller_in_api: bool = False
+    blynk_backend_profile: str = "bench"
+    blynk_upload_interval_s: int = 5
+    blynk_poll_interval_s: int = 5
 
     @field_validator("supabase_url")
     @classmethod
@@ -36,6 +39,8 @@ class Settings(BaseSettings):
             raise ValueError("ENV must be dev or prod")
         if self.env == "prod" and any(origin == "*" or not origin.startswith("https://") for origin in self.allowed_origins):
             raise ValueError("prod ALLOWED_ORIGINS must contain only explicit https:// origins")
+        if self.blynk_upload_interval_s < 1 or self.blynk_poll_interval_s < self.blynk_upload_interval_s:
+            raise ValueError("BLYNK_POLL_INTERVAL_S must be at least BLYNK_UPLOAD_INTERVAL_S")
         return self
 
 

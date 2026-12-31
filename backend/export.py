@@ -15,7 +15,7 @@ router = APIRouter(prefix="/transports", tags=["export"])
 PAGE_SIZE = 1000
 HEADERS = [
     "Timestamp", "Temperature(C)", "Humidity(%)", "AccX(g)", "AccY(g)", "AccZ(g)",
-    "Angle(deg)", "Latitude", "Longitude", "LDR", "Alert",
+    "Angle(deg)", "Latitude", "Longitude", "LDR", "Alert", "PeakG(g)", "Speed(km/h)",
 ]
 
 
@@ -51,6 +51,7 @@ def _csv_row(writer, reading: dict, temp_mode: str):
         _timestamp_utc(reading["ts"]), reading.get("temp"), reading.get("hum"),
         reading.get("ax"), reading.get("ay"), reading.get("az"), reading.get("tilt"),
         reading.get("lat"), reading.get("lng"), reading.get("ldr"), "; ".join(alert_types),
+        reading.get("peak_g"), reading.get("speed_kmh"),
     ]
     writer.writerow([_safe_cell(cell) for cell in cells])
 

@@ -8,10 +8,13 @@ import uuid
 from datetime import datetime, timezone
 
 from poller import READING_KEYS, evaluate_alerts
-from events import DEVICE_OFFLINE, DEVICE_ONLINE, SENSOR_FAULT, SENSOR_RECOVERED, log_event
+from events import DEVICE_OFFLINE, DEVICE_ONLINE, DEVICE_REBOOTED, SENSOR_FAULT, SENSOR_RECOVERED, log_event
 from sensor_health import SENSOR_GROUP_FIELDS, evaluate_health
 from sources import make_source
 from supabase_client import supabase
+from config import settings
+from upload_sequence import classify_upload
+from blynk_profiles import report_backend_profile
 
 logger = logging.getLogger(__name__)
 FAILURE_THRESHOLD = 3
@@ -87,9 +90,12 @@ async def process_transport(
     failure_counts: dict | None = None,
     reading_windows: dict | None = None,
     route_cache: dict | None = None,
+    sequence_states: dict | None = None,
+    source_cache: dict | None = None,
 ):
     failure_counts = failure_counts if failure_counts is not None else {}
     reading_windows = reading_windows if reading_windows is not None else {}
+    sequence_states = sequence_states if sequence_states is not None else {}
     transport_id = transport["id"]
     secrets_result = (supabase.table("transport_secrets").select("blynk_auth_token, blynk_pin_map")
                       .eq("transport_id", transport_id).execute())
@@ -107,8 +113,19 @@ async def process_transport(
             route = route_cache.get(transport_id)
         else:
             route_cache.pop(transport_id, None)
-    source = (make_source(transport, secret_row, simulate_faults, route)
-              if route is not None else make_source(transport, secret_row, simulate_faults))
+    is_simulated = transport.get("source_type") == "simulated"
+    source = source_cache.get(transport_id) if source_cache is not None and is_simulated else None
+    if source is None:
+        source = (make_source(transport, secret_row, simulate_faults, route)
+                  if route is not None else make_source(transport, secret_row, simulate_faults))
+        if source_cache is not None and is_simulated:
+            source_cache[transport_id] = source
+    else:
+        for name, value in (("mode", transport.get("temp_mode", "cold")),
+                            ("started_at", transport.get("started_at")),
+                            ("faults", simulate_faults), ("route", route)):
+            if hasattr(source, name):
+                setattr(source, name, value)
     result = await source.read() if hasattr(source.read, "__call__") and asyncio.iscoroutinefunction(source.read) else source.read()
     if not result.ok:
         count = failure_counts.get(transport_id, 0) + 1
@@ -119,6 +136,49 @@ async def process_transport(
 
     failure_counts.pop(transport_id, 0)
     values = result.values
+    pending_sequence_state = None
+    sequence_decision = None
+    sequence = values.get("upload_seq")
+    if sequence is not None:
+        try:
+            sequence = int(sequence)
+        except (TypeError, ValueError):
+            sequence = None
+    if sequence is not None:
+        decision, missed, new_state, stale = classify_upload(
+            sequence_states.get(transport_id), sequence, time.monotonic(),
+            settings.blynk_upload_interval_s * 2.5,
+        )
+        if decision == "duplicate":
+            if stale:
+                _set_device_state(transport_id, False, "device upload stale")
+            return False
+        pending_sequence_state = new_state
+        sequence_decision = decision
+        values["upload_seq"] = sequence
+        values["missed_uploads"] = missed
+        if decision == "baseline":
+            sequence_states[transport_id] = pending_sequence_state
+            return False
+
+    # v2 health bits invalidate stale values before persistence and rules.
+    values = dict(values)
+    dev_status = values.get("dev_status")
+    if dev_status is not None:
+        try:
+            status_bits = int(dev_status)
+        except (TypeError, ValueError):
+            status_bits = 0
+        if not status_bits & 1:
+            values.update(temp=None, hum=None)
+        if not status_bits & 2:
+            values.update(ax=None, ay=None, az=None, tilt=None, peak_g=None)
+        if not status_bits & 4:
+            values.update(lat=None, lng=None, speed_kmh=None)
+        if not status_bits & 8:
+            values["ldr"] = None
+    elif values.get("gps_valid") is False or values.get("gps_valid") == 0:
+        values.update(lat=None, lng=None, speed_kmh=None)
     box_status = "OPEN" if values.get("ldr") is not None and values["ldr"] < 2000 else (
         "CLOSED" if values.get("ldr") is not None else None
     )
@@ -132,6 +192,10 @@ async def process_transport(
         if "terminal transport" in str(exc).lower():
             return False
         raise
+    if sequence is not None and pending_sequence_state is not None:
+        sequence_states[transport_id] = pending_sequence_state
+        if sequence_decision == "reboot":
+            log_event(transport_id, DEVICE_REBOOTED, payload={"upload_seq": sequence})
     _update_sensor_health(transport, values, reading_windows)
     await evaluate_alerts(transport_id, transport.get("temp_mode", "cold"), values)
     _set_device_state(transport_id, True, None)
@@ -143,21 +207,28 @@ async def process_transports(
     failure_counts: dict | None = None,
     reading_windows: dict | None = None,
     route_cache: dict | None = None,
+    sequence_states: dict | None = None,
+    source_cache: dict | None = None,
 ):
     share_window = reading_windows is not None
+    sequence_kwargs = {}
+    if sequence_states is not None:
+        sequence_kwargs["sequence_states"] = sequence_states
+    if source_cache is not None:
+        sequence_kwargs["source_cache"] = source_cache
     reading_windows = reading_windows if reading_windows is not None else {}
     for transport in transports:
         try:
             if share_window:
                 if route_cache is None:
-                    await process_transport(transport, failure_counts, reading_windows)
+                    await process_transport(transport, failure_counts, reading_windows, **sequence_kwargs)
                 else:
-                    await process_transport(transport, failure_counts, reading_windows, route_cache)
+                    await process_transport(transport, failure_counts, reading_windows, route_cache, **sequence_kwargs)
             else:
                 if route_cache is None:
-                    await process_transport(transport, failure_counts)
+                    await process_transport(transport, failure_counts, **sequence_kwargs)
                 else:
-                    await process_transport(transport, failure_counts, route_cache=route_cache)
+                    await process_transport(transport, failure_counts, route_cache=route_cache, **sequence_kwargs)
         except Exception as exc:
             logger.warning("Worker transport %s failed (%s)", transport.get("id", "unknown"), type(exc).__name__)
 
@@ -179,15 +250,19 @@ async def worker_loop():
     failure_counts = {}
     reading_windows = {}
     route_cache = {}
+    sequence_states = {}
+    source_cache = {}
+    report_backend_profile(settings.blynk_backend_profile)
     while True:
+        iteration_started = time.monotonic()
         try:
             if acquire_lease(holder):
                 rows = (supabase.table("transports").select("*").eq("status", "active")
                         .eq("system_active", True).execute())
-                await process_transports(rows.data or [], failure_counts, reading_windows, route_cache)
+                await process_transports(rows.data or [], failure_counts, reading_windows, route_cache, sequence_states, source_cache)
         except Exception as exc:
             logger.warning("Worker iteration failed (%s)", type(exc).__name__)
-        await asyncio.sleep(3)
+        await asyncio.sleep(max(0, settings.blynk_poll_interval_s - (time.monotonic() - iteration_started)))
 
 
 if __name__ == "__main__":

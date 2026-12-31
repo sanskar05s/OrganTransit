@@ -50,6 +50,29 @@ def _sample_state(reading: dict, fields: tuple[str, ...]) -> str:
     return "good"
 
 
+def _reported_group_state(reading: dict, sensor: str, fields: tuple[str, ...]) -> str | None:
+    """Use v2 device health bits when present; None keeps the v1 inference path."""
+    bit = {"temp_hum": 0, "motion": 1, "gps": 2, "lid": 3}[sensor]
+    status = reading.get("dev_status")
+    if status is not None and not isinstance(status, bool):
+        try:
+            status = int(status)
+        except (TypeError, ValueError):
+            return "fault"
+        if status < 0 or status > 15:
+            return "fault"
+        if not status & (1 << bit):
+            return "fault"
+        if _sample_state(reading, fields) != "good":
+            return "fault"
+        return "ok"
+    if sensor == "gps" and reading.get("gps_valid") is not None:
+        if reading.get("gps_valid") not in (True, 1):
+            return "fault"
+        return "ok" if _sample_state(reading, fields) == "good" else "fault"
+    return None
+
+
 def evaluate_health(recent_readings, previous_state=None) -> dict[str, str]:
     """Return a state for each group from the latest three reading rows."""
     previous_state = previous_state or {}
@@ -63,6 +86,13 @@ def evaluate_health(recent_readings, previous_state=None) -> dict[str, str]:
             result[sensor] = "unknown"
             continue
         samples = [_sample_state(row or {}, fields) for row in rows]
+        reported = [_reported_group_state(row or {}, sensor, fields) for row in rows]
+        if any(state == "fault" for state in reported):
+            result[sensor] = "fault"
+            continue
+        if all(state == "ok" for state in reported):
+            result[sensor] = "ok"
+            continue
         if all(sample == "good" for sample in samples):
             result[sensor] = "ok"
         elif all(sample == "missing" for sample in samples):

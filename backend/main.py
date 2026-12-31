@@ -8,6 +8,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from config import settings
+from blynk_profiles import report_backend_profile
 from poller import poller_loop
 from ai import router as ai_router
 from control import router as control_router
@@ -29,6 +30,7 @@ DOCS_URL, REDOC_URL, OPENAPI_URL = documentation_urls(settings.env)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    report_backend_profile(settings.blynk_backend_profile)
     task = None
     if settings.run_poller_in_api:
         if settings.env == "prod":

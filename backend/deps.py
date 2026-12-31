@@ -4,6 +4,7 @@ import time
 from threading import Lock
 import httpx
 from fastapi import Depends, Header, HTTPException, status
+from postgrest import APIError as PostgrestAPIError
 
 from supabase_client import supabase
 
@@ -62,7 +63,7 @@ async def get_current_user(authorization: str | None = Header(default=None)) -> 
 
     try:
         role = await asyncio.to_thread(_profile_role, user.id)
-    except httpx.TransportError:
+    except (httpx.TransportError, PostgrestAPIError):
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="profile service temporarily unavailable",
@@ -97,7 +98,7 @@ async def require_doctor_for_transport(transport_id: str, user: dict) -> None:
             _read_with_retry,
             lambda: supabase.table("transports").select("doctor_id").eq("id", transport_id).execute(),
         )
-    except httpx.TransportError:
+    except (httpx.TransportError, PostgrestAPIError):
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="database temporarily unavailable",

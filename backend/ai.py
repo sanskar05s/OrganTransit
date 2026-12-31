@@ -7,11 +7,13 @@ import time
 from types import SimpleNamespace
 from typing import Literal
 
+import httpx
 from fastapi import APIRouter, Depends, HTTPException
+from postgrest import APIError as PostgrestAPIError
 from pydantic import BaseModel, Field, ValidationError
 
 from config import settings
-from deps import get_current_user
+from deps import _read_with_retry, get_current_user
 from supabase_client import supabase
 
 logger = logging.getLogger(__name__)
@@ -23,6 +25,13 @@ _active_model_calls = 0
 _model_client = None
 RATE_LIMIT_SECONDS = 5
 MODEL_TIMEOUT_SECONDS = 20
+
+
+def _database_read(operation):
+    try:
+        return _read_with_retry(operation)
+    except (httpx.TransportError, PostgrestAPIError):
+        raise HTTPException(status_code=503, detail="transport data temporarily unavailable") from None
 
 
 class ChatBody(BaseModel):
@@ -47,25 +56,28 @@ def check_rate_limit(user_id: str, route: str):
 
 
 def _load_access(transport_id: str, user_id: str):
-    transport = supabase.table("transports").select("id, doctor_id, temp_mode, status").eq("id", transport_id).execute()
+    transport = _database_read(lambda: supabase.table("transports").select("id, doctor_id, temp_mode, status")
+                               .eq("id", transport_id).execute())
     if not transport.data:
         raise HTTPException(status_code=404, detail="transport not found")
     row = transport.data[0]
     if row["doctor_id"] == user_id:
         return row
-    viewer = (supabase.table("transport_viewers").select("profile_id")
-              .eq("transport_id", transport_id).eq("profile_id", user_id).execute())
+    viewer = _database_read(lambda: (supabase.table("transport_viewers").select("profile_id")
+                                     .eq("transport_id", transport_id).eq("profile_id", user_id).execute()))
     if not viewer.data:
         raise HTTPException(status_code=403, detail="no access to this transport")
     return row
 
 
 def _load_context(transport_id: str):
-    readings = (supabase.table("sensor_readings").select("*").eq("transport_id", transport_id)
-                .order("ts", desc=True).limit(1).execute())
-    alerts = (supabase.table("alerts").select("id, type, message, ts, ai_explanation, ai_explained_at")
-              .eq("transport_id", transport_id).eq("resolved", False).order("ts", desc=True).execute())
-    transport = supabase.table("transports").select("temp_mode, status, system_active").eq("id", transport_id).execute()
+    readings = _database_read(lambda: (supabase.table("sensor_readings").select("*").eq("transport_id", transport_id)
+                                       .order("ts", desc=True).limit(1).execute()))
+    alerts = _database_read(lambda: (supabase.table("alerts").select("id, type, message, ts, ai_explanation, ai_explained_at")
+                                     .eq("transport_id", transport_id).eq("resolved", False)
+                                     .order("ts", desc=True).execute()))
+    transport = _database_read(lambda: supabase.table("transports").select("temp_mode, status, system_active")
+                               .eq("id", transport_id).execute())
     reading = readings.data[0] if readings.data else None
     alert_rows = alerts.data or []
     values = {
@@ -163,8 +175,8 @@ async def generate(system_instruction: str, contents: str, schema=None) -> str:
 
 
 def _history(transport_id: str, user_id: str):
-    rows = (supabase.table("ai_messages").select("role, content").eq("transport_id", transport_id)
-            .eq("user_id", user_id).order("ts", desc=True).limit(10).execute())
+    rows = _database_read(lambda: (supabase.table("ai_messages").select("role, content").eq("transport_id", transport_id)
+                                   .eq("user_id", user_id).order("ts", desc=True).limit(10).execute()))
     return list(reversed(rows.data or []))
 
 
@@ -273,8 +285,8 @@ async def explain_alert(transport_id: str, body: AlertBody, user: dict = Depends
 
 def _load_alert(transport_id, alert_id, user_id):
     _load_access(transport_id, user_id)
-    rows = (supabase.table("alerts").select("id, type, message, ts, ai_explanation, ai_explained_at")
-            .eq("id", alert_id).eq("transport_id", transport_id).execute())
+    rows = _database_read(lambda: (supabase.table("alerts").select("id, type, message, ts, ai_explanation, ai_explained_at")
+                                   .eq("id", alert_id).eq("transport_id", transport_id).execute()))
     if not rows.data:
         raise HTTPException(status_code=404, detail="alert not found")
     return rows.data[0]

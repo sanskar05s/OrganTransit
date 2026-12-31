@@ -1,6 +1,7 @@
 import asyncio
 from collections import defaultdict, deque
 from datetime import datetime, timedelta, timezone
+import logging
 import re
 import secrets
 import string
@@ -8,13 +9,14 @@ import time
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, status
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from deps import _read_with_retry, get_current_user, require_doctor_for_transport
 from events import SHARE_CODE_CREATED, SHARE_CODE_REVOKED, VIEWER_JOINED, VIEWER_REMOVED, log_event
 from supabase_client import supabase
 
 router = APIRouter(prefix="/transports", tags=["sharing"])
+logger = logging.getLogger(__name__)
 CODE_ALPHABET = "ABCDEFGHJKMNPQRSTVWXYZ23456789"
 MAX_FAMILY_VIEWERS = 2
 CODE_TTL_HOURS = 24
@@ -37,6 +39,8 @@ class ShareCodeBody(BaseModel):
 
 
 class JoinBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     code: str = Field(min_length=1, max_length=32)
 
 
@@ -114,8 +118,15 @@ async def join_transport(body: JoinBody, user: dict = Depends(get_current_user))
         transport_id = result.data[0] if isinstance(result.data, list) else result.data
         if not transport_id:
             raise ValueError("invalid redemption")
-    except Exception:
-        raise HTTPException(status_code=400, detail="Invalid or expired code") from None
+    except Exception as exc:
+        db_message = getattr(exc, "message", None)
+        if db_message is None:
+            db_message = str(exc)
+        if db_message == "invalid code":
+            raise HTTPException(status_code=400, detail="Invalid or expired code") from None
+        error_code = getattr(exc, "code", None) or "unknown"
+        logger.error("Share-code redemption failed (error_code=%s)", error_code)
+        raise HTTPException(status_code=500, detail="Could not redeem code") from None
     await asyncio.to_thread(log_event, str(transport_id), VIEWER_JOINED, user["id"])
     return {"transport_id": str(transport_id)}
 

@@ -99,8 +99,12 @@ create table transport_share_codes (
   revoked_at    timestamptz,
   allowed_emails text[] not null default '{}' constraint transport_share_codes_allowed_email_count_check check (cardinality(allowed_emails) in (0, 2))
 );
+create unique index if not exists transport_share_codes_id_uidx on public.transport_share_codes (id);
 create index idx_transport_share_codes_transport on transport_share_codes (transport_id);
-alter table transport_share_codes enable row level security;
+alter table public.transport_share_codes enable row level security;
+revoke all on public.transport_share_codes from anon;
+revoke insert, update, delete, truncate, references, trigger, maintain
+  on public.transport_share_codes from authenticated;
 
 -- Blynk token, pin map, ORS key. RLS enabled, ZERO policies for
 -- anon/authenticated — only the backend's service_role key can
@@ -129,10 +133,22 @@ create table sensor_readings (
   lat           double precision,
   lng           double precision,
   ldr           integer,
-  box_status    text check (box_status in ('OPEN', 'CLOSED'))
+  box_status    text check (box_status in ('OPEN', 'CLOSED')),
+  peak_g        double precision,
+  speed_kmh     double precision,
+  gps_valid     boolean,
+  dev_status    integer,
+  upload_seq    integer,
+  missed_uploads integer
 );
 create index idx_sensor_readings_transport_ts on sensor_readings (transport_id, ts desc);
 alter table sensor_readings enable row level security;
+comment on column sensor_readings.peak_g is
+  'Maximum acceleration magnitude since the last successful firmware batch, capped to the latest 60 seconds.';
+comment on column sensor_readings.upload_seq is
+  'Firmware upload attempt sequence; restarts at zero after a device reboot.';
+comment on column sensor_readings.missed_uploads is
+  'Number of upload attempts between this accepted reading and the previous accepted reading.';
 
 create table transport_routes (
   transport_id  uuid primary key references transports (id) on delete cascade,
@@ -413,13 +429,19 @@ begin
   on conflict do nothing;
 end;
 $$;
-revoke execute on function join_transport(text) from public, anon, authenticated;
+do $$
+begin
+  if to_regprocedure('public.join_transport(text)') is not null then
+    revoke execute on function public.join_transport(text) from public, anon, authenticated;
+  end if;
+end;
+$$;
 
 create or replace function redeem_share_code(p_code text, p_profile uuid, p_email text)
 returns uuid
 language plpgsql
 security definer
-set search_path = public
+set search_path = public, pg_temp
 as $$
 declare
   v_code transport_share_codes%rowtype;
@@ -433,7 +455,10 @@ begin
     and revoked_at is null
     and expires_at > now()
     and use_count < max_uses
-    and lower(btrim(p_email)) = any(allowed_emails)
+    and exists (
+      select 1 from unnest(allowed_emails) e
+      where lower(btrim(e)) = lower(btrim(p_email))
+    )
   for update;
   if not found then raise exception 'invalid code'; end if;
 
@@ -450,11 +475,9 @@ begin
   values (v_code.transport_id, p_profile) on conflict do nothing;
   get diagnostics v_inserted = row_count;
   if v_inserted = 1 then
-    update transport_share_codes set use_count = use_count + 1 where code = p_code;
+    update transport_share_codes set use_count = use_count + 1 where id = v_code.id;
   end if;
   return v_code.transport_id;
-exception when others then
-  raise exception 'invalid code';
 end;
 $$;
 revoke all on function redeem_share_code(text, uuid, text) from public, anon, authenticated;

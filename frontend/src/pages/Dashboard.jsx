@@ -125,7 +125,11 @@ export default function Dashboard() {
   const [routeBusy, setRouteBusy] = useState(false)
   const [routeError, setRouteError] = useState('')
 
-  const latestReading = readings[readings.length - 1] ?? null
+  const newestReading = readings[readings.length - 1] ?? null
+  const latestReading = transport?.source_type === 'blynk'
+    && transport?.device_online === false
+    && newestReading?.upload_seq != null
+    ? null : newestReading
   const visibleAlerts = transport && ['pending', 'active'].includes(transport.status) ? alerts : []
 
   useEffect(() => {

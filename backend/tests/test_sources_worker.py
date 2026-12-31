@@ -26,7 +26,9 @@ def test_simulated_source_is_deterministic_and_has_scenarios():
     start = datetime(2026, 1, 1, tzinfo=timezone.utc)
     source = sources.SimulatedSource("stable-id", "demo", start)
     first = source.read(start + timedelta(seconds=10))
-    assert first.values == source.read(start + timedelta(seconds=10)).values
+    second = source.read(start + timedelta(seconds=10))
+    assert {**first.values, "upload_seq": second.values["upload_seq"]} == second.values
+    assert (first.values["upload_seq"], second.values["upload_seq"]) == (0, 1)
     assert first.values["hum"] in range(55, 71)
     assert source.read(start + timedelta(seconds=62)).values["temp"] > 30
     shock = source.read(start + timedelta(seconds=70)).values
@@ -44,7 +46,7 @@ def test_simulated_source_sensor_fault_phases_are_opt_in():
     assert faults.read(start + timedelta(seconds=83)).values["hum"] is None
     assert normal.read(start + timedelta(seconds=103)).values["lat"] != 0
     gps_fault = faults.read(start + timedelta(seconds=103)).values
-    assert (gps_fault["lat"], gps_fault["lng"]) == (0.0, 0.0)
+    assert (gps_fault["lat"], gps_fault["lng"]) == (None, None)
 
 
 def test_simulated_route_interpolates_at_a_plausible_speed():
