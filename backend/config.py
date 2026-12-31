@@ -1,6 +1,6 @@
 from typing import Annotated
 
-from pydantic import field_validator, model_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 
@@ -18,6 +18,7 @@ class Settings(BaseSettings):
     blynk_backend_profile: str = "bench"
     blynk_upload_interval_s: int = 5
     blynk_poll_interval_s: int = 5
+    vitals_interval_s: int = Field(default=2, ge=1)
 
     @field_validator("supabase_url")
     @classmethod

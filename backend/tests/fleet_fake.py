@@ -31,6 +31,10 @@ class Query:
         self.filters.append(lambda r: r.get(key) in values)
         return self
 
+    def gt(self, key, value):
+        self.filters.append(lambda r: r[key] > value)
+        return self
+
     def lt(self, key, value):
         self.filters.append(lambda r: r[key] < value)
         return self

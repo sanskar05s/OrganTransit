@@ -15,6 +15,7 @@ from supabase_client import supabase
 from config import settings
 from upload_sequence import classify_upload
 from blynk_profiles import report_backend_profile
+from ambulance_worker import process_trips
 
 logger = logging.getLogger(__name__)
 FAILURE_THRESHOLD = 3
@@ -245,6 +246,11 @@ def acquire_lease(holder: str) -> bool:
     return bool(data)
 
 
+def next_due(previous, now, interval):
+    # Advance from the previous deadline, skipping missed slots.
+    return previous + (int((now - previous) // interval) + 1) * interval
+
+
 async def worker_loop():
     holder = f"{socket.gethostname()}-{os.getpid()}-{uuid.uuid4().hex[:8]}"
     failure_counts = {}
@@ -253,16 +259,40 @@ async def worker_loop():
     sequence_states = {}
     source_cache = {}
     report_backend_profile(settings.blynk_backend_profile)
+    cache = {}
+    due = {"organ": time.monotonic(), "ambulance": time.monotonic() + 1}
+    jobs = {}
+
+    async def organs():
+        rows = await asyncio.to_thread(lambda: supabase.table("transports").select("*").eq("status", "active")
+                                       .eq("system_active", True).execute())
+        await process_transports(rows.data or [], failure_counts, reading_windows, route_cache, sequence_states, source_cache)
+
+    async def run(kind):
+        try:
+            if kind == "organ":
+                await organs()
+            else:
+                await asyncio.to_thread(process_trips, datetime.now(timezone.utc), cache)
+        except Exception as exc:
+            logger.warning("%s cycle failed (%s)", kind, type(exc).__name__)
+
     while True:
         iteration_started = time.monotonic()
         try:
-            if acquire_lease(holder):
-                rows = (supabase.table("transports").select("*").eq("status", "active")
-                        .eq("system_active", True).execute())
-                await process_transports(rows.data or [], failure_counts, reading_windows, route_cache, sequence_states, source_cache)
+            if await asyncio.to_thread(acquire_lease, holder):
+                for kind, period in (("organ", settings.blynk_poll_interval_s), ("ambulance", settings.vitals_interval_s)):
+                    if iteration_started >= due[kind]:
+                        due[kind] = next_due(due[kind], iteration_started, period)
+                        if kind not in jobs or jobs[kind].done():
+                            jobs[kind] = asyncio.create_task(run(kind))
+                if jobs:
+                    await asyncio.wait(jobs.values(), timeout=max(0, 1 - (time.monotonic() - iteration_started)))
+            else:
+                cache = {}
         except Exception as exc:
             logger.warning("Worker iteration failed (%s)", type(exc).__name__)
-        await asyncio.sleep(max(0, settings.blynk_poll_interval_s - (time.monotonic() - iteration_started)))
+        await asyncio.sleep(max(0, 1 - (time.monotonic() - iteration_started)))
 
 
 if __name__ == "__main__":
