@@ -73,6 +73,24 @@ async function authedBlobFetch(path, session) {
 }
 
 export const api = {
+  homeSummary: (session) => authedFetch('/home/summary', session),
+  ambulanceUnits: (session) => authedFetch('/ambulance/units', session),
+  ambulancePresets: (session) => authedFetch('/ambulance/presets', session),
+  ambulanceTrips: (session) => authedFetch('/ambulance/trips?status=open', session),
+  ambulanceTrip: (id, session) => authedFetch(`/ambulance/trips/${id}`, session),
+  createAmbulanceUnit: (session, callSign) =>
+    authedFetch('/ambulance/units', session, { method: 'POST', body: JSON.stringify({ call_sign: callSign }) }),
+  dispatchAmbulance: (session, fields) =>
+    authedFetch('/ambulance/trips', session, { method: 'POST', body: JSON.stringify(fields) }),
+  ambulanceAction: (id, action, session) =>
+    authedFetch(`/ambulance/trips/${id}/${action}`, session, { method: 'POST' }),
+  demoEvaluate: async (vitals) => {
+    const response = await fetch(`${API_BASE}/ambulance/demo/evaluate`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(vitals),
+    })
+    if (!response.ok) throw new Error(await errorMessage(response))
+    return response.json()
+  },
   createTransport: (session, source, details) =>
     authedFetch('/transports', session, { method: 'POST', body: JSON.stringify({ source, ...details }) }),
 

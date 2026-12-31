@@ -1019,3 +1019,50 @@ button {
 [data-theme='light'] .leaflet-container {
   background: #eef2f7;
 }
+
+/* ---------- Shared modules and ambulance overview ---------- */
+.module-header { gap: 16px; flex-wrap: wrap; }
+.module-header h1 { font-size: 1.15rem; }
+.module-nav { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+.module-nav a, .module-page a { color: var(--teal); text-decoration: none; }
+.module-nav a[aria-current='page'] { color: var(--white); border-bottom: 2px solid var(--teal); }
+.module-nav a:focus-visible, .fleet-card-link:focus-visible { outline: 2px solid var(--teal); outline-offset: 4px; }
+.module-page { max-width: 1440px; margin: 0 auto; padding: 24px 28px; display: grid; gap: 18px; }
+.module-page > h2 { font-size: 1.3rem; }
+.module-grid, .fleet-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); gap: 16px; }
+.module-card, .fleet-card, .fleet-dispatch, .fleet-empty, .demo-form, .module-page > .panel { padding: 20px; gap: 12px; }
+.module-card { min-height: 170px; color: var(--white) !important; }
+.module-card h3 { color: var(--teal); }
+.module-card p, .fleet-card p, .fleet-help { color: var(--text-muted); }
+.fleet-heading, .fleet-card-top, .fleet-actions { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.fleet-heading { justify-content: space-between; }
+.fleet-card-link { color: var(--white) !important; display: grid; gap: 10px; }
+.fleet-card-link h3 { font-size: 1rem; }
+.fleet-vitals { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.fleet-vitals span { padding: 6px; border: 1px solid var(--border); border-radius: 6px; }
+.fleet-level { font-weight: 700; }
+.level-high .fleet-level, .fleet-offline { color: var(--red); }
+.level-medium .fleet-level { color: #ffba4a; }
+.level-low .fleet-level, .fleet-online { color: var(--green); }
+.fleet-card.level-high { border-color: var(--red); animation: fleet-pulse 2s ease-in-out infinite; }
+.fleet-card.level-medium { border-color: #ffba4a; animation: fleet-pulse 3s ease-in-out infinite; }
+@keyframes fleet-pulse { 50% { box-shadow: 0 0 0 4px rgba(255, 61, 90, 0.16); } }
+@media (prefers-reduced-motion: reduce) { .fleet-card.level-high, .fleet-card.level-medium { animation: none; } }
+.fleet-actions button, .fleet-unit-form button, .fleet-heading select, .dispatch-grid select,
+.dispatch-grid input, .fleet-unit-form input, .demo-form input, .demo-form select {
+  padding: 8px; border-radius: 7px; border: 1px solid var(--border);
+  background: var(--bg-card); color: var(--white);
+}
+.fleet-actions button, .fleet-unit-form button { cursor: pointer; }
+.fleet-actions button:disabled, .fleet-unit-form button:disabled { opacity: .55; cursor: default; }
+.fleet-unit-form, .dispatch-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr)); gap: 12px; }
+.fleet-unit-form label, .dispatch-grid label { display: grid; gap: 6px; }
+.fleet-dispatch form { display: grid; gap: 12px; }
+.demo-disclaimer { color: var(--text-muted); }
+.module-page .device-warning { margin: 0; }
+.page-loading { padding: 24px; }
+@media (max-width: 700px) {
+  .module-page { padding: 16px; }
+  .dashboard-header { padding: 14px 16px; }
+  .fleet-vitals { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}

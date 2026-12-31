@@ -13,6 +13,7 @@ import { SensorHealthPanel } from '../components/SensorHealth'
 import { SensorGauges } from '../components/SensorGauges'
 import { AlertToastStack } from '../components/AlertToastStack'
 import { TEMP_MODES } from '../constants/temperatureModes'
+import { ModuleHeader } from '../components/ModuleHeader'
 
 const RouteMap = lazy(() => import('../components/RouteMap'))
 
@@ -86,18 +87,8 @@ function NewTransportForm({ source, onSourceChange, details, onDetailsChange, bu
   )
 }
 
-function useTheme() {
-  const [theme, setTheme] = useState(() => localStorage.getItem('theme') || 'dark')
-  useEffect(() => {
-    document.documentElement.setAttribute('data-theme', theme)
-    localStorage.setItem('theme', theme)
-  }, [theme])
-  return [theme, () => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))]
-}
-
 export default function Dashboard() {
-  const { session, role, fullName, signOut } = useAuth()
-  const [theme, toggleTheme] = useTheme()
+  const { session, role } = useAuth()
   const [transport, setTransport] = useState(null)
   const [readings, setReadings] = useState([]) // rolling window, oldest -> newest
   const [alerts, setAlerts] = useState([])
@@ -529,15 +520,7 @@ export default function Dashboard() {
 
   return (
     <div className="dashboard-screen">
-      <header className="dashboard-header">
-        <h1>Organ Transportation Monitor</h1>
-        <div className="user-badge">
-          <span>
-            {fullName || 'User'} &middot; {role}
-          </span>
-          <button onClick={toggleTheme} title="Toggle theme">
-            {theme === 'dark' ? '\u2600\ufe0f' : '\ud83c\udf19'}
-          </button>
+      <ModuleHeader title="Organ Transportation Monitor">
           {role !== 'doctor' && familyTransports.length > 1 && (
             <select aria-label="Select transport" value={transport?.id || ''}
               onChange={(event) => setTransport(familyTransports.find((item) => item.id === event.target.value) || null)}>
@@ -549,9 +532,7 @@ export default function Dashboard() {
           )}
           {role !== 'doctor' && transport && <button onClick={() => setShowJoinPanel((value) => !value)}>Join another transport</button>}
           {role === 'doctor' && transport && <button onClick={downloadCsv} disabled={csvBusy}>{csvBusy ? 'Preparing CSV…' : 'CSV'}</button>}
-          <button onClick={signOut}>Log out</button>
-        </div>
-      </header>
+      </ModuleHeader>
 
       <AlertBanner transportId={transport?.id} alerts={visibleAlerts} />
       <AlertToastStack alerts={toastAlerts} onDismiss={(id) => setToastAlerts((current) => current.filter((item) => item.id !== id))} />
