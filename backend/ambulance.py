@@ -6,9 +6,11 @@ import secrets
 import string
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 import ambulance_db as db
+from ambulance_report import build_summary, csv_lines
 from ambulance_presets import INCIDENT_PRESETS, hospital
 from ambulance_lifecycle import ACTIONS, OPEN, RESETTABLE, can_transition
 from config import settings
@@ -250,6 +252,34 @@ def trip_events(trip_id: str, limit: int = Query(50, ge=1, le=200), before: int 
     if before is not None:
         query = query.lt("id", before)
     return {"events": db.execute(query.limit(limit), read=True)}
+
+
+@router.get("/ambulance/trips/{trip_id}/summary")
+def trip_summary(trip_id: str):
+    trip = db.trip_row(trip_id)
+    readings = list(db.pages(db.history("readings", trip_id).order("ts").order("id")))
+    alerts = list(db.pages(db.history("alerts", trip_id).order("id")))
+    interventions = list(db.pages(db.history("interventions", trip_id).order("id")))
+    events = list(db.pages(db.history("events", trip_id).order("id")))
+    unit = db.one(db.supabase.table("ambulances").select("call_sign").eq("id", trip["ambulance_id"]))
+    route = db.one(db.history("routes", trip_id))
+    actors = list({row.get("recorded_by") for row in interventions if row.get("recorded_by")})
+    profiles = (list(db.pages(db.supabase.table("profiles").select("id,full_name").in_("id", actors)))
+                if actors else [])
+    names = {row["id"]: row.get("full_name") for row in profiles}
+    return build_summary(trip, unit, route, readings, alerts, interventions, events, names,
+                         datetime.now(timezone.utc))
+
+
+@router.get("/ambulance/trips/{trip_id}/export.csv")
+def trip_export(trip_id: str):
+    trip = db.trip_row(trip_id)
+    query = db.history("readings", trip_id).order("ts").order("id")
+    has_data = db.one(db.history("readings", trip_id, "id").order("ts").order("id")) is not None
+    filename = f"ambulance_{trip['code']}_{datetime.now(timezone.utc):%Y-%m-%d_%H-%M}.csv"
+    return StreamingResponse(csv_lines(db.pages(query)), media_type="text/csv; charset=utf-8",
+                             headers={"Content-Disposition": f'attachment; filename="{filename}"',
+                                      "X-CSV-Has-Data": str(has_data).lower()})
 
 
 @router.put("/ambulance/trips/{trip_id}/link")

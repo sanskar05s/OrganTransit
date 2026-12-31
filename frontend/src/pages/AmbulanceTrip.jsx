@@ -7,6 +7,7 @@ import { AmbulanceMap } from '../components/ambulance/AmbulanceMap'
 import { Controls } from '../components/ambulance/Controls'
 import { EcgTrace } from '../components/ambulance/EcgTrace'
 import { Trends } from '../components/ambulance/Trends'
+import { Summary } from '../components/ambulance/Summary'
 import { Vitals } from '../components/ambulance/Vitals'
 import { useAuth } from '../context/AuthContext'
 import { supabase } from '../supabaseClient'
@@ -148,6 +149,7 @@ export default function AmbulanceTrip() {
         </section>
         <AmbulanceMap route={route} latest={latest} trip={trip} now={now} />
         <Controls trip={trip} refresh={refresh} />
+        <Summary trip={trip} />
       </>}
       <AlertToastStack alerts={toasts} onDismiss={(id) => setToasts((old) => old.filter((item) => item.id !== id))} />
     </main>

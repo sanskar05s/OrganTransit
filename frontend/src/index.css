@@ -1095,6 +1095,13 @@ button {
 .crew-console label { display: grid; gap: 5px; }
 .crew-console input { padding: 9px; background: var(--bg-card); color: var(--white); border: 1px solid var(--border); border-radius: 7px; }
 .crew-console small { color: var(--text-muted); }
+.ambulance-summary { padding: 18px; gap: 12px; }
+.ambulance-summary h3 { font-size: .95rem; }
+.ambulance-summary .ambulance-action-row button { padding: 8px 12px; background: var(--bg-card); color: var(--white); border: 1px solid var(--border); border-radius: 7px; cursor: pointer; }
+.summary-table-wrap { overflow-x: auto; }
+.summary-table-wrap table { border-collapse: collapse; min-width: 420px; }
+.summary-table-wrap th, .summary-table-wrap td { border-bottom: 1px solid var(--border); padding: 7px 12px; text-align: left; }
+.summary-facts { display: flex; flex-wrap: wrap; gap: 12px; }
 @media (max-width: 950px) {
   .ambulance-monitor-grid { grid-template-columns: 1fr; }
   .vital-tile-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
