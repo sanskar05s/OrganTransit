@@ -17,7 +17,7 @@ from events import log_trip_event
 from ors import get_route
 from route_api import _demo_geometry
 from routing import haversine_m
-from sim_clock import transition_fields
+from sim_clock import sim_elapsed, transition_fields
 from vitals_sim import COMPLAINTS, SCENARIOS
 
 router = APIRouter(tags=["ambulance"], dependencies=[Depends(require_doctor)])
@@ -70,6 +70,19 @@ class Dispatch(Simulation):
         if value not in COMPLAINTS:
             raise ValueError("Choose a complaint preset")
         return value
+
+
+class LinkState(Body):
+    up: bool
+
+
+class Department(Body):
+    department: Literal["emergency", "icu", "ot"] | None
+
+
+class Intervention(Body):
+    type: Literal["oxygen", "medication", "iv_fluids", "procedure", "observation"]
+    detail: str | None = Field(None, max_length=200, pattern=r"^[^\x00-\x1f]*$")
 
 
 def next_label(taken):
@@ -237,6 +250,41 @@ def trip_events(trip_id: str, limit: int = Query(50, ge=1, le=200), before: int 
     if before is not None:
         query = query.lt("id", before)
     return {"events": db.execute(query.limit(limit), read=True)}
+
+
+@router.put("/ambulance/trips/{trip_id}/link")
+def set_link(trip_id: str, body: LinkState, user=Depends(require_doctor)):
+    trip = db.trip_row(trip_id)
+    if trip["status"] != "active":
+        raise HTTPException(409, "Trip must be active")
+    row = db.change(trip, {"link_up": body.up})
+    log_trip_event(trip_id, "link_toggled", user["id"], {"up": body.up})
+    return {"trip": row}
+
+
+@router.put("/ambulance/trips/{trip_id}/department")
+def set_department(trip_id: str, body: Department, user=Depends(require_doctor)):
+    trip = db.trip_row(trip_id)
+    if trip["status"] in ("completed", "aborted"):
+        raise HTTPException(409, "Trip is read-only")
+    row = db.change(trip, {"department": body.department})
+    log_trip_event(trip_id, "department_set", user["id"], {"department": body.department})
+    return {"trip": row}
+
+
+@router.post("/ambulance/trips/{trip_id}/interventions", status_code=201)
+def add_intervention(trip_id: str, body: Intervention, user=Depends(require_doctor)):
+    trip = db.trip_row(trip_id)
+    if trip["status"] not in ("active", "paused", "arrived"):
+        raise HTTPException(409, "Intervention unavailable for this trip")
+    now = datetime.now(timezone.utc)
+    item = db.execute(db.supabase.table("ambulance_interventions").insert({
+        "trip_id": trip_id, "type": body.type, "detail": body.detail,
+        "ts": now.isoformat(), "sim_t_s": sim_elapsed(trip, now),
+        "recorded_by": user["id"], "on_behalf_of_crew": True,
+    }))[0]
+    log_trip_event(trip_id, "intervention_recorded", user["id"], {"type": body.type})
+    return {"intervention": item}
 
 
 TRIP_SELECT = "*,unit:ambulances(call_sign),latest:ambulance_latest(*)"

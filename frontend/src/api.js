@@ -91,6 +91,18 @@ export const api = {
     authedFetch('/ambulance/trips', session, { method: 'POST', body: JSON.stringify(fields) }),
   ambulanceAction: (id, action, session) =>
     authedFetch(`/ambulance/trips/${id}/${action}`, session, { method: 'POST' }),
+  ambulanceSimulation: (id, session, fields) =>
+    authedFetch(`/ambulance/trips/${id}/sim`, session, { method: 'PATCH', body: JSON.stringify(fields) }),
+  ambulanceLink: (id, session, up) =>
+    authedFetch(`/ambulance/trips/${id}/link`, session, { method: 'PUT', body: JSON.stringify({ up }) }),
+  ambulanceDepartment: (id, session, department) =>
+    authedFetch(`/ambulance/trips/${id}/department`, session, {
+      method: 'PUT', body: JSON.stringify({ department }),
+    }),
+  ambulanceIntervention: (id, session, type, detail) =>
+    authedFetch(`/ambulance/trips/${id}/interventions`, session, {
+      method: 'POST', body: JSON.stringify({ type, detail }),
+    }),
   demoEvaluate: async (vitals) => {
     const response = await fetch(`${API_BASE}/ambulance/demo/evaluate`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(vitals),

@@ -1082,6 +1082,19 @@ button {
 .ambulance-list p { border-bottom: 1px solid var(--border); padding: 6px 0; }
 .ambulance-map { display: grid; gap: 12px; }
 .ambulance-route-status { display: grid; }
+.ambulance-controls { padding: 18px; gap: 14px; }
+.ambulance-action-row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.ambulance-action-row button, .ambulance-controls > .dispatch-grid button {
+  padding: 10px 14px; border: 1px solid var(--border); border-radius: 8px;
+  background: var(--bg-card); color: var(--white); cursor: pointer;
+}
+.ambulance-action-row button:disabled, .ambulance-controls button:disabled { opacity: .55; cursor: default; }
+.ambulance-controls button:focus-visible, .ambulance-controls input:focus-visible,
+.ambulance-controls select:focus-visible { outline: 2px solid var(--teal); outline-offset: 2px; }
+.crew-console { display: grid; gap: 10px; border-top: 1px solid var(--border); padding-top: 14px; }
+.crew-console label { display: grid; gap: 5px; }
+.crew-console input { padding: 9px; background: var(--bg-card); color: var(--white); border: 1px solid var(--border); border-radius: 7px; }
+.crew-console small { color: var(--text-muted); }
 @media (max-width: 950px) {
   .ambulance-monitor-grid { grid-template-columns: 1fr; }
   .vital-tile-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
