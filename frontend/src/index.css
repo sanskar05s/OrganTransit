@@ -1056,6 +1056,13 @@ button {
 .fleet-actions button, .fleet-unit-form button { cursor: pointer; }
 .fleet-actions button:disabled, .fleet-unit-form button:disabled { opacity: .55; cursor: default; }
 .fleet-unit-form, .dispatch-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr)); gap: 12px; }
+.route-picker-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; border: 1px solid var(--border); border-radius: 8px; padding: 12px; }
+.route-picker-controls legend { padding: 0 5px; color: var(--text-muted); }
+.route-picker-controls button { padding: 8px 12px; border: 1px solid var(--border); border-radius: 7px; background: var(--bg-card); color: var(--white); cursor: pointer; }
+.route-picker-controls button[aria-pressed='true'] { border-color: var(--teal); color: var(--teal); }
+.route-picker-controls span { color: var(--text-muted); font-size: .85rem; }
+.fleet-dispatch .route-map-panel { min-height: 340px; }
+.fleet-dispatch .route-map-panel .map-container { min-height: 280px; }
 .fleet-unit-form label, .dispatch-grid label { display: grid; gap: 6px; }
 .fleet-dispatch form { display: grid; gap: 12px; }
 .demo-disclaimer { color: var(--text-muted); }

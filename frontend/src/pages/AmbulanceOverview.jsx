@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { api } from '../api'
 import { ModuleHeader } from '../components/ModuleHeader'
@@ -6,6 +6,7 @@ import { useAuth } from '../context/AuthContext'
 import { supabase } from '../supabaseClient'
 
 const STALE_AFTER_MS = 10000
+const RouteMap = lazy(() => import('../components/RouteMap'))
 const LEVEL_ORDER = { high: 3, medium: 2, low_medium: 1, low: 0 }
 const SCENARIOS = [
   ['stable', 'Stable'], ['gradual_deterioration', 'Gradual deterioration'],
@@ -65,6 +66,7 @@ export default function AmbulanceOverview() {
   const [presets, setPresets] = useState(null)
   const [draft, setDraft] = useState(initial)
   const [callSign, setCallSign] = useState('')
+  const [mapTarget, setMapTarget] = useState('origin')
   const [filter, setFilter] = useState('all')
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
@@ -152,6 +154,11 @@ export default function AmbulanceOverview() {
       setNotice(result.warning || `Dispatched ${result.trip.code}`)
     })
   }
+  function selectRoutePoint([lat, lng]) {
+    const prefix = mapTarget === 'origin' ? 'origin' : 'dest'
+    setDraft((old) => ({ ...old, [`${prefix}_lat`]: lat.toFixed(6), [`${prefix}_lng`]: lng.toFixed(6) }))
+    if (prefix === 'origin') setMapTarget('destination')
+  }
   const visible = useMemo(() => trips.filter((row) => filter !== 'active' || row.status === 'active')
     .sort((a, b) => (LEVEL_ORDER[latestOf(b)?.level] ?? 0) - (LEVEL_ORDER[latestOf(a)?.level] ?? 0)
       || (latestOf(a)?.eta_s ?? Infinity) - (latestOf(b)?.eta_s ?? Infinity)), [trips, filter])
@@ -192,11 +199,22 @@ export default function AmbulanceOverview() {
             </select></label>
             <label>Age (optional) <input type="number" min="16" max="100" value={draft.age_years} onChange={(event) => setDraft((old) => ({ ...old, age_years: event.target.value }))} /></label>
             <label>Incident label <input value={draft.incident_name} maxLength={80} onChange={(event) => setDraft((old) => ({ ...old, incident_name: event.target.value }))} /></label>
-            {['origin_lat', 'origin_lng', 'dest_lat', 'dest_lng'].map((key) => <label key={key}>{key.replace('_', ' ')}
-              <input type="number" step="any" value={draft[key]} onChange={(event) => setDraft((old) => ({ ...old, [key]: event.target.value }))} />
-            </label>)}
           </div>
-          <p className="fleet-help">{presets?.hospital ? `Default destination: ${presets.hospital.name}` : 'Enter origin and destination coordinates to plan a route. No verified location presets are configured.'}</p>
+          <fieldset className="route-picker-controls">
+            <legend>Choose route points on the map</legend>
+            <button type="button" aria-pressed={mapTarget === 'origin'} disabled={busy}
+              onClick={() => setMapTarget('origin')}>Select origin</button>
+            <span>{draft.origin_lat ? `Origin selected (${draft.origin_lat}, ${draft.origin_lng})` : 'Origin not selected'}</span>
+            <button type="button" aria-pressed={mapTarget === 'destination'} disabled={busy}
+              onClick={() => setMapTarget('destination')}>Select destination</button>
+            <span>{draft.dest_lat ? `Destination selected (${draft.dest_lat}, ${draft.dest_lng})` : 'Destination not selected'}</span>
+          </fieldset>
+          <Suspense fallback={<p>Loading map picker…</p>}>
+            <RouteMap route={null} reading={null} editable showDraft
+              draftOrigin={[draft.origin_lat, draft.origin_lng]}
+              draftDestination={[draft.dest_lat, draft.dest_lng]} onMapSelect={selectRoutePoint} />
+          </Suspense>
+          <p className="fleet-help">{presets?.hospital ? `Configured hospital: ${presets.hospital.name}. Select the destination on the map to use it.` : 'No verified location presets are configured. Select both points on the map to plan a route; you can dispatch without a route.'} Currently selecting: {mapTarget}.</p>
           <button className="btn-primary" disabled={busy || !draft.ambulance_id}>Dispatch</button>
         </form>
       </section>
