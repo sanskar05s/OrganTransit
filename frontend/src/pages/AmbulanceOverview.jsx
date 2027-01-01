@@ -62,6 +62,10 @@ function TripCard({ trip, now, busy, act }) {
 export default function AmbulanceOverview() {
   const { session } = useAuth()
   const [trips, setTrips] = useState([])
+  const [completedTrips, setCompletedTrips] = useState([])
+  const [showHistory, setShowHistory] = useState(false)
+  const [historyBusy, setHistoryBusy] = useState(false)
+  const [historyError, setHistoryError] = useState('')
   const [units, setUnits] = useState([])
   const [presets, setPresets] = useState(null)
   const [draft, setDraft] = useState(initial)
@@ -77,6 +81,15 @@ export default function AmbulanceOverview() {
   const refresh = useCallback(async () => {
     const data = await api.ambulanceTrips(session)
     setTrips(data.trips || [])
+  }, [session])
+  const refreshHistory = useCallback(async () => {
+    setHistoryBusy(true)
+    setHistoryError('')
+    try {
+      const data = await api.ambulanceHistory(session)
+      setCompletedTrips((data.trips || []).filter((trip) => trip.status === 'completed'))
+    } catch (issue) { setHistoryError(issue.message || 'Could not load trip history') }
+    finally { setHistoryBusy(false) }
   }, [session])
   useEffect(() => {
     let current = true
@@ -101,6 +114,7 @@ export default function AmbulanceOverview() {
           refresh().catch(() => setFallback(true))
           return
         }
+        if (showHistory && payload.new.status === 'completed') refreshHistory()
         setTrips((rows) => {
           if (payload.new.status === 'completed' || payload.new.status === 'aborted') return rows.filter((row) => row.id !== payload.new.id)
           return rows.map((row) => row.id === payload.new.id ? { ...row, ...payload.new } : row)
@@ -115,7 +129,7 @@ export default function AmbulanceOverview() {
         if (['CHANNEL_ERROR', 'TIMED_OUT', 'CLOSED'].includes(status)) setFallback(true)
       })
     return () => { supabase.removeChannel(channel) }
-  }, [refresh])
+  }, [refresh, refreshHistory, showHistory])
   useEffect(() => {
     if (!fallback) return
     const timer = window.setInterval(() => refresh().catch(() => {}), 10000)
@@ -176,6 +190,31 @@ export default function AmbulanceOverview() {
       {notice && <p className="reading-time" role="status">{notice}</p>}
       {visible.length ? <div className="fleet-grid">{visible.map((row) => <TripCard key={row.id} trip={row} now={now} busy={busy} act={act} />)}</div>
         : <p className="panel fleet-empty">No open trips in this view. Dispatch a simulated trip below.</p>}
+      <section className="panel ambulance-history">
+        <div className="fleet-heading"><h2>Completed Trips / Trip History</h2>
+          <div className="fleet-actions"><button aria-expanded={showHistory} onClick={() => {
+            if (!showHistory) refreshHistory()
+            setShowHistory(!showHistory)
+          }}>{showHistory ? 'Hide history' : 'Show completed trips'}</button></div>
+        </div>
+        {showHistory && <>
+          {historyBusy && <p role="status">Loading completed trips…</p>}
+          {historyError && <p className="device-warning" role="alert">{historyError}</p>}
+          {!historyBusy && <>
+            {completedTrips.length ? <div className="fleet-grid">{completedTrips.map((trip) =>
+              <article className="panel fleet-card" key={trip.id}>
+                <Link className="fleet-card-link" to={`/ambulance/${trip.id}`}>
+                  <div className="fleet-card-top"><strong>{trip.unit?.call_sign || 'Ambulance'}</strong>
+                    <span className="status-badge">completed</span></div>
+                  <h3>{trip.patient_label} · age {trip.age_years}</h3>
+                  <p>{trip.code} · {trip.complaint}</p>
+                  <p>Completed {trip.ended_at ? new Date(trip.ended_at).toLocaleString() : 'time unavailable'}</p>
+                  <p>View trip history →</p>
+                </Link>
+              </article>)}</div> : !historyError && <p>No completed trips yet.</p>}
+          </>}
+        </>}
+      </section>
       <section className="panel fleet-dispatch">
         <h2>Dispatch a simulated trip</h2>
         <form onSubmit={createUnit} className="fleet-unit-form">

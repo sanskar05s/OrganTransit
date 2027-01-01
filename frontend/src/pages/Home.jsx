@@ -28,11 +28,15 @@ export default function Home() {
             <p>View transport readings, routes and alerts.</p>
             {role === 'doctor' && <p>{summary ? `${summary.organ.active} active · ${summary.organ.pending} pending` : 'Loading counts…'}</p>}
           </Link>
-          <Link className="panel module-card" to={role === 'doctor' ? '/ambulance' : '/ambulance/demo'}>
-            <h3>{role === 'doctor' ? 'Ambulance Monitoring' : 'Interactive Ambulance Demo'}</h3>
-            <p>{role === 'doctor' ? 'Monitor simulated ambulance trips.' : 'Explore synthetic vitals and NEWS2 scoring. No patient records are used.'}</p>
+          <Link className="panel module-card" to={role === 'doctor' ? '/ambulance' : '/ambulance/family'}>
+            <h3>{role === 'doctor' ? 'Ambulance Monitoring' : 'Shared Ambulance Trips'}</h3>
+            <p>{role === 'doctor' ? 'Monitor simulated ambulance trips.' : 'View ambulance trips shared with your verified account.'}</p>
             {role === 'doctor' && <p>{summary ? `${summary.ambulance.active} active · ${summary.ambulance.open_alerts} open alerts · highest NEWS2: ${summary.ambulance.highest_level || 'none'}` : 'Loading counts…'}</p>}
           </Link>
+          {role !== 'doctor' && <Link className="panel module-card" to="/ambulance/demo">
+            <h3>Interactive Ambulance Demo</h3>
+            <p>Explore synthetic vitals and NEWS2 scoring. No trip records are used.</p>
+          </Link>}
         </div>
       </main>
     </div>

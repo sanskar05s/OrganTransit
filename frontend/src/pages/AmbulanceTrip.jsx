@@ -4,6 +4,7 @@ import { api } from '../api'
 import { AlertToastStack } from '../components/AlertToastStack'
 import { ModuleHeader } from '../components/ModuleHeader'
 import { AmbulanceMap } from '../components/ambulance/AmbulanceMap'
+import { AmbulanceSharing } from '../components/ambulance/AmbulanceSharing'
 import { Controls } from '../components/ambulance/Controls'
 import { EcgTrace } from '../components/ambulance/EcgTrace'
 import { Trends } from '../components/ambulance/Trends'
@@ -156,6 +157,7 @@ export default function AmbulanceTrip() {
           {moreEvents && <button onClick={older}>Load older</button>}
         </section>
         <AmbulanceMap route={route} latest={latest} trip={trip} now={now} />
+        <AmbulanceSharing trip={trip} />
         <Controls trip={trip} refresh={refresh} />
         <Summary trip={trip} />
       </>}

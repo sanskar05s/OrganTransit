@@ -18,6 +18,7 @@ export function ModuleHeader({ title, children }) {
         <Link to="/dashboard" aria-current={location.pathname === '/dashboard' ? 'page' : undefined}>Organ Transport</Link>
         {role === 'doctor' && <Link to="/ambulance" aria-current={location.pathname.startsWith('/ambulance') ? 'page' : undefined}>Ambulance Monitoring</Link>}
         {role !== 'doctor' && <Link to="/ambulance/demo" aria-current={location.pathname === '/ambulance/demo' ? 'page' : undefined}>Ambulance Demo</Link>}
+        {role !== 'doctor' && <Link to="/ambulance/family" aria-current={location.pathname.startsWith('/ambulance/family') ? 'page' : undefined}>Shared Ambulance Trips</Link>}
       </nav>
       <div className="user-badge">
         <span>{fullName || 'User'} &middot; {role}</span>

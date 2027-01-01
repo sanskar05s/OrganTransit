@@ -39,6 +39,10 @@ class Query:
         self.filters.append(lambda r: r[key] < value)
         return self
 
+    def is_(self, key, value):
+        self.filters.append(lambda r: r.get(key) is None if value == "null" else r.get(key) == value)
+        return self
+
     def gte(self, key, value):
         self.filters.append(lambda r: r[key] >= value)
         return self
@@ -67,6 +71,10 @@ class Query:
         self.op, self.values = "update", values
         return self
 
+    def delete(self):
+        self.op = "delete"
+        return self
+
     def upsert(self, values, on_conflict):
         self.op, self.values = "upsert", values
         return self.eq(on_conflict, values[on_conflict])
@@ -84,6 +92,9 @@ class Query:
                 row.update(resolved=False)
             table.append(row)
             rows = [row]
+        elif self.op == "delete":
+            for row in rows:
+                table.remove(row)
         elif self.op != "select":
             for row in rows:
                 row.update(self.values)

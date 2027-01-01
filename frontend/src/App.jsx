@@ -10,6 +10,8 @@ const Home = lazy(() => import('./pages/Home'))
 const AmbulanceOverview = lazy(() => import('./pages/AmbulanceOverview'))
 const AmbulanceTrip = lazy(() => import('./pages/AmbulanceTrip'))
 const AmbulanceDemo = lazy(() => import('./pages/AmbulanceDemo'))
+const AmbulanceFamily = lazy(() => import('./pages/AmbulanceFamily'))
+const AmbulanceFamilyTrip = lazy(() => import('./pages/AmbulanceFamilyTrip'))
 
 function Landing() {
   const { session, role, loading, profileLoading } = useAuth()
@@ -28,6 +30,8 @@ export default function App() {
           <Route path="/" element={<Landing />} />
           <Route path="/home" element={<ProtectedRoute><Home /></ProtectedRoute>} />
           <Route path="/ambulance/demo" element={<AmbulanceDemo />} />
+          <Route path="/ambulance/family" element={<ProtectedRoute><AmbulanceFamily /></ProtectedRoute>} />
+          <Route path="/ambulance/family/:tripId" element={<ProtectedRoute><AmbulanceFamilyTrip /></ProtectedRoute>} />
           <Route path="/ambulance" element={<DoctorRoute><AmbulanceOverview /></DoctorRoute>} />
           <Route path="/ambulance/:tripId" element={<DoctorRoute><AmbulanceTrip /></DoctorRoute>} />
           <Route
