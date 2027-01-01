@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { api } from '../../api'
 import { useAuth } from '../../context/AuthContext'
@@ -18,6 +18,7 @@ export function Controls({ trip, refresh }) {
   const [department, setDepartment] = useState(trip.department || '')
   const [detail, setDetail] = useState('')
   const [busy, setBusy] = useState(false)
+  const requestActive = useRef(false)
   const [error, setError] = useState('')
   useEffect(() => {
     setScenario(trip.scenario)
@@ -26,12 +27,16 @@ export function Controls({ trip, refresh }) {
   }, [trip.scenario, trip.time_scale, trip.department])
 
   async function run(task, shouldRefresh = true) {
-    if (busy) return
+    if (requestActive.current) return
+    requestActive.current = true
     setBusy(true)
     setError('')
     try { await task(); if (shouldRefresh) await refresh() }
-    catch (issue) { setError(issue.message || 'Request failed') }
-    finally { setBusy(false) }
+    catch (issue) {
+      setError(issue.message || 'Request failed')
+      await refresh().catch(() => {})
+    }
+    finally { requestActive.current = false; setBusy(false) }
   }
   function action(name) {
     if (name === 'abort' && !window.confirm('Abort this trip?')) return
