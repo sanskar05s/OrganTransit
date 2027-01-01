@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react'
 import { ecgSample } from './ecg'
 
-export function EcgTrace({ rhythm, hr, signal }) {
+export function EcgTrace({ rhythm, hr, signal, status }) {
   const ref = useRef(null)
   useEffect(() => {
     const canvas = ref.current
@@ -39,7 +39,7 @@ export function EcgTrace({ rhythm, hr, signal }) {
     }
   }, [rhythm, hr, signal])
   return <section className="panel ecg-panel"><h2>Simulated ECG · non-diagnostic</h2>
-    <canvas ref={ref} width={720} height={150} role="img" aria-label={signal ? `Synthetic ECG pattern: ${rhythm || 'unknown'}` : 'No signal'} />
-    {!signal && <p>No signal</p>}
+    <canvas ref={ref} width={720} height={150} role="img" aria-label={signal ? `Synthetic ECG pattern: ${rhythm || 'unknown'}` : status === 'completed' || status === 'aborted' ? 'Live monitoring ended' : status === 'paused' ? 'Monitoring paused' : 'No signal'} />
+    {!signal && <p>{status === 'completed' || status === 'aborted' ? 'Monitoring ended. Last recorded rhythm is shown in the vital tiles.' : status === 'paused' ? 'Monitoring paused.' : 'No signal'}</p>}
   </section>
 }

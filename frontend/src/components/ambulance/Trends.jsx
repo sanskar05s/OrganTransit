@@ -9,7 +9,7 @@ const SERIES = [
   ['rr', 'RR', '#ef78d8'], ['temp_c', 'Temperature', '#ff3d5a'],
 ]
 
-export function Trends({ readings, interventions }) {
+export function Trends({ readings, interventions, historical = false }) {
   const data = useMemo(() => ({
     labels: readings.map((row) => new Date(row.ts).toLocaleTimeString()),
     datasets: SERIES.map(([key, label, color]) => ({ label, borderColor: color, data: readings.map((row) => row[key]),
@@ -35,7 +35,7 @@ export function Trends({ readings, interventions }) {
       })
     },
   }), [readings, interventions])
-  return <section className="panel ambulance-trends"><h2>Trends · last 15 minutes</h2>
+  return <section className="panel ambulance-trends"><h2>Trends · {historical ? 'final 15 minutes' : 'last 15 minutes'}</h2>
     {readings.length ? <div className="ambulance-chart"><Line data={data} plugins={[markers]}
       options={{ responsive: true, maintainAspectRatio: false, animation: false,
         scales: { x: { ticks: { maxTicksLimit: 8 } } } }} /></div> : <p>No readings yet.</p>}

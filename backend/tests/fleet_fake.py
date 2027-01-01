@@ -103,6 +103,10 @@ class Store(defaultdict):
         old = next(t for t in self["ambulance_trips"] if t["id"] == args["p_trip"])
         old.update(status="aborted", ended_reason="reset")
         row = self.table("ambulance_trips").insert(old).execute().data[0]
+        for route in self["ambulance_routes"]:
+            if route["trip_id"] == old["id"]:
+                self["ambulance_routes"].append({**deepcopy(route), "trip_id": row["id"]})
+                break
         return SimpleNamespace(execute=lambda: SimpleNamespace(data=row["id"]))
 
 

@@ -15,7 +15,7 @@ function Landing() {
   const { session, role, loading, profileLoading } = useAuth()
   if (loading || (session && profileLoading)) return null
   if (!session) return <Navigate to="/login" replace />
-  return <Navigate to={role === 'doctor' ? '/home' : '/dashboard'} replace />
+  return <Navigate to="/home" replace />
 }
 
 export default function App() {

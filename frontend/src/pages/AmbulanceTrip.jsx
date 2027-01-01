@@ -60,6 +60,9 @@ export default function AmbulanceTrip() {
     return () => { current = false }
   }, [refresh])
   useEffect(() => {
+    if (trip?.status === 'completed' || trip?.status === 'aborted') refresh().catch(() => {})
+  }, [trip?.status, refresh])
+  useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 2000)
     return () => window.clearInterval(timer)
   }, [])
@@ -104,8 +107,13 @@ export default function AmbulanceTrip() {
     } catch (issue) { setError(issue.message) }
   }
 
-  const signal = trip?.status === 'active' && trip.comm_state !== 'offline'
+  const signal = trip?.status === 'active' && trip.link_up !== false
     && latest?.updated_at && now - new Date(latest.updated_at).getTime() <= STALE_AFTER_MS
+  useEffect(() => {
+    if (trip?.status !== 'active' || signal) return
+    const timer = window.setInterval(() => refresh().catch(() => {}), 5000)
+    return () => window.clearInterval(timer)
+  }, [trip?.status, signal, refresh])
   const timeline = alertsOnly ? events.filter((item) => ALERT_EVENTS.has(item.type)) : events
   const orderedAlerts = [...alerts].sort((a, b) => Number(a.resolved) - Number(b.resolved) || b.id - a.id)
 
@@ -127,9 +135,9 @@ export default function AmbulanceTrip() {
         </section>
         <div className="ambulance-monitor-grid">
           <Vitals reading={latest} />
-          <EcgTrace rhythm={latest?.rhythm} hr={latest?.hr} signal={Boolean(signal)} />
+          <EcgTrace rhythm={latest?.rhythm} hr={latest?.hr} signal={Boolean(signal)} status={trip.status} />
         </div>
-        <Trends readings={readings} interventions={interventions} />
+        <Trends readings={readings} interventions={interventions} historical={['completed', 'aborted'].includes(trip.status)} />
         <div className="ambulance-monitor-grid">
           <section className="panel ambulance-list"><h2>Alerts</h2>
             {orderedAlerts.length ? orderedAlerts.map((item) => <p key={item.id} className={`alert-${item.severity}`}>

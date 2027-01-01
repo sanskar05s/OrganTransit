@@ -156,7 +156,7 @@ def dispatch(body: Dispatch, user=Depends(require_doctor)):
     fields = {**body.model_dump(mode="json", exclude={"origin_lat", "origin_lng", "dest_lat", "dest_lng"}),
               "created_by": user["id"],
               "code": f"AT-{datetime.now(timezone.utc):%Y%m%d}-{suffix}",
-              "seed": secrets.randbelow(2**31), "age_years": body.age_years or 18 + secrets.randbelow(73),
+              "seed": secrets.randbelow(2**31), "age_years": body.age_years or 16 + secrets.randbelow(85),
               "patient_label": next_label({r["patient_label"] for r in current})}
     row = db.execute(table.insert(fields))[0]
     log_trip_event(row["id"], "trip_created", user["id"])
@@ -172,8 +172,6 @@ def dispatch(body: Dispatch, user=Depends(require_doctor)):
 def trip_route(trip_id: str):
     db.trip_row(trip_id)
     route = db.one(db.history("routes", trip_id))
-    if not route:
-        raise HTTPException(404, "Route not found")
     return {"route": route}
 
 
@@ -222,8 +220,12 @@ def bucket_readings(rows, start, end, max_points):
 def trip_readings(trip_id: str, from_ts: datetime | None = Query(None, alias="from"),
                   to_ts: datetime | None = Query(None, alias="to"),
                   max_points: int = Query(300, ge=10, le=1000)):
-    db.trip_row(trip_id)
+    trip = db.trip_row(trip_id)
     end = to_ts or datetime.now(timezone.utc)
+    if to_ts is None and trip["status"] in ("completed", "aborted"):
+        last = db.one(db.history("readings", trip_id, "ts").order("ts", desc=True))
+        if last:
+            end = datetime.fromisoformat(last["ts"].replace("Z", "+00:00"))
     start = from_ts or end - timedelta(minutes=15)
     if end.tzinfo is None or start.tzinfo is None or start > end:
         raise HTTPException(422, "Use ordered timestamps with time zones")

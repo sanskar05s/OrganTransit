@@ -55,6 +55,7 @@ export function Summary({ trip }) {
     {!summary ? <p>No summary loaded yet.</p> : <>
       <p>Duration {time(summary.duration_s)} · Simulation {time(summary.sim_duration_s)} · {summary.status}</p>
       <h3>Initial versus latest · simulated</h3>
+      <p>Latest summary reading: {summary.latest?.ts ? new Date(summary.latest.ts).toLocaleString() : 'none'} · Refresh summary to compare with the current vital tiles.</p>
       <div className="summary-table-wrap"><table><thead><tr><th>Vital</th><th>Initial</th><th>Latest</th><th>Change</th></tr></thead>
         <tbody>{FIELDS.map(([key, label]) => {
           const first = summary.initial?.[key], last = summary.latest?.[key]

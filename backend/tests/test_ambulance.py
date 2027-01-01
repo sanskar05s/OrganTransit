@@ -54,9 +54,13 @@ def test_dispatch_lifecycle(fleet, trip):
 
 
 def test_reset(fleet, trip):
+    store = fleet[1]
+    store["ambulance_routes"].append({"trip_id": trip["id"], "source": "demo", "geometry": [[0, 0], [0, 1]]})
     new = fleet[0].post("/ambulance/trips/"+trip["id"]+"/reset").json()["trip"]
     assert trip["status"] == "aborted" and new["seed"] == trip["seed"]
     assert new["id"] != trip["id"] and new["status"] == "pending"
+    assert fleet[0].get(f"/ambulance/trips/{new['id']}/route").json()["route"]["geometry"] == [[0, 0], [0, 1]]
+    assert len(store["ambulance_readings"]) == 0
 
 
 def test_access_and_pages(fleet):

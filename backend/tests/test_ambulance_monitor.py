@@ -56,3 +56,17 @@ def test_monitor_routes_doctor_only_and_event_cursor(fleet, trip):
     assert client.get("/ambulance/trips/not-a-uuid/alerts").status_code == 404
     user["role"] = "patient_family"
     assert client.get(f"/ambulance/trips/{tid}/readings").status_code == 403
+
+
+def test_completed_trip_readings_use_end_time_and_missing_route_is_empty(fleet, trip):
+    client, store, _ = fleet
+    tid = trip["id"]
+    assert client.get(f"/ambulance/trips/{tid}/route").json() == {"route": None}
+    trip.update(status="completed", ended_at=(NOW + timedelta(hours=1)).isoformat())
+    store["ambulance_readings"].append({
+        "id": 1, "trip_id": tid, "ts": (NOW + timedelta(seconds=30)).isoformat(),
+        "hr": 80, "spo2": 98, "sbp": 120, "dbp": 80, "rr": 16, "temp_c": 37,
+        "news2": 0, "consciousness": "A", "rhythm": "sinus",
+    })
+    data = client.get(f"/ambulance/trips/{tid}/readings").json()
+    assert data["raw_count"] == 1 and data["readings"][0]["hr"] == 80

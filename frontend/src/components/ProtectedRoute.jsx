@@ -12,6 +12,6 @@ export function DoctorRoute({ children }) {
   const { session, role, loading, profileLoading } = useAuth()
   if (loading || (session && profileLoading)) return null
   if (!session) return <Navigate to="/login" replace />
-  if (role !== 'doctor') return <Navigate to="/dashboard" replace />
+  if (role !== 'doctor') return <Navigate to="/home" replace />
   return children
 }
